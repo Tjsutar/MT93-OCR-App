@@ -9,6 +9,11 @@ import com.newland.mt93.ocr.model.OcrDocument
 import kotlin.math.max
 import kotlin.math.min
 
+data class RecognizedLabelCrop(
+    val document: OcrDocument,
+    val previewBitmap: Bitmap?
+)
+
 /**
  * Isolates multiple product labels from a single photograph and runs OCR
  * independently on each cropped label region to prevent cross-label field mixing.
@@ -23,35 +28,50 @@ class MultiLabelDetector(private val ocrEngine: MlKitOcrEngine) {
     suspend fun recognizeLabels(
         fullBitmap: Bitmap,
         manualRegions: List<NormalizedCropRect> = emptyList()
-    ): List<OcrDocument> {
+    ): List<RecognizedLabelCrop> {
         if (manualRegions.isNotEmpty()) {
             return manualRegions.map { region ->
                 val cropped = ImageCropper.cropNormalized(fullBitmap, region)
-                try {
-                    val resized = ImageCropper.resizeForOcr(cropped, maxDimension = 1600)
-                    ocrEngine.recognize(resized)
-                } finally {
-                    if (!cropped.isRecycled) cropped.recycle()
-                }
+                val ocrReady = ImageCropper.resizeForOcr(cropped, maxDimension = 1600)
+                val doc = ocrEngine.recognize(ocrReady)
+                val thumb = createPreviewThumbnail(ocrReady)
+                if (ocrReady !== thumb && !ocrReady.isRecycled) ocrReady.recycle()
+                RecognizedLabelCrop(doc, thumb)
             }
         }
 
         val initialDoc = ocrEngine.recognize(fullBitmap)
         val clusters = clusterLabelRegions(initialDoc.blocks, fullBitmap.width, fullBitmap.height)
         if (clusters.size <= 1) {
-            return listOf(initialDoc)
+            return listOf(RecognizedLabelCrop(initialDoc, createPreviewThumbnail(fullBitmap)))
         }
 
         return clusters.mapNotNull { box ->
             val cropped = ImageCropper.cropPixelBox(fullBitmap, box, paddingPx = 28)
             try {
-                ocrEngine.recognize(cropped)
+                val doc = ocrEngine.recognize(cropped)
+                val thumb = createPreviewThumbnail(cropped)
+                RecognizedLabelCrop(doc, thumb)
             } catch (_: OcrException) {
                 null
             } finally {
                 if (!cropped.isRecycled) cropped.recycle()
             }
-        }.ifEmpty { listOf(initialDoc) }
+        }.ifEmpty {
+            listOf(RecognizedLabelCrop(initialDoc, createPreviewThumbnail(fullBitmap)))
+        }
+    }
+
+    private fun createPreviewThumbnail(source: Bitmap): Bitmap? {
+        if (source.isRecycled) return null
+        val longest = max(source.width, source.height)
+        if (longest <= 720) {
+            return source.copy(source.config ?: Bitmap.Config.ARGB_8888, false)
+        }
+        val scale = 720f / longest.toFloat()
+        val w = (source.width * scale).toInt().coerceAtLeast(1)
+        val h = (source.height * scale).toInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(source, w, h, true)
     }
 
     /**

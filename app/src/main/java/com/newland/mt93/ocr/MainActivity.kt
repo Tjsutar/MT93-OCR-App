@@ -109,10 +109,16 @@ private fun Mt93OcrApp(viewModel: ScanViewModel = viewModel()) {
 
         composable(Routes.REVIEW) {
             ReviewScreen(
-                labels = uiState.extractedLabels,
+                items = uiState.reviewItems,
                 activeIndex = uiState.activeLabelIndex,
                 onSelectLabel = viewModel::selectLabelIndex,
                 onUpdateLabel = viewModel::updateActiveLabel,
+                onDiscardCurrent = {
+                    viewModel.discardActiveLabel {
+                        viewModel.retake()
+                        navController.popBackStack(Routes.SCAN, inclusive = false)
+                    }
+                },
                 onRescan = {
                     viewModel.retake()
                     navController.popBackStack(Routes.SCAN, inclusive = false)

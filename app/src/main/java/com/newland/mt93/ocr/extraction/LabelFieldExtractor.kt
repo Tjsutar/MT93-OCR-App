@@ -66,6 +66,18 @@ class LabelFieldExtractor(
                 return match.groupValues[1].trim().replace(Regex("""\s+"""), " ")
             }
         }
+
+        // Handle quantity split across two adjacent lines (e.g., "1" followed by "NOS")
+        for (index in 0 until lines.size - 1) {
+            if (index in claimed || (index + 1) in claimed) continue
+            val first = lines[index]
+            val second = lines[index + 1]
+            if (first.matches(Regex("""\d{1,5}""")) && config.quantityUnitOnlyRegex.matches(second)) {
+                claimed.add(index)
+                claimed.add(index + 1)
+                return "$first ${second.uppercase()}"
+            }
+        }
         return ""
     }
 
@@ -78,7 +90,7 @@ class LabelFieldExtractor(
             }
         }
         for ((index, line) in lines.withIndex()) {
-            if (index in claimed) continue
+            if (index in claimed || isNoiseLine(line)) continue
             val standalone = config.packingDateStandaloneRegex.find(line)
             if (standalone != null) {
                 claimed.add(index)
@@ -96,7 +108,7 @@ class LabelFieldExtractor(
                 claimed.add(index)
                 return match.groupValues[1].trim()
             }
-            if (isHeaderOnly(line, listOf("product number", "product no", "product code", "part no")) &&
+            if (isHeaderOnly(line, listOf("product number", "product no", "product code", "part no", "p.no", "p.no.")) &&
                 index + 1 < lines.size
             ) {
                 val nextLine = lines[index + 1]
@@ -106,12 +118,13 @@ class LabelFieldExtractor(
                     claimed.add(index + 1)
                     return nextToken.value.trim()
                 }
+                claimed.add(index)
             }
         }
 
         // Pass 2: standalone alphanumeric product code on unclaimed lines
         for ((index, line) in lines.withIndex()) {
-            if (index in claimed) continue
+            if (index in claimed || isNoiseLine(line)) continue
             val candidate = config.productCodeStandaloneRegex.find(line)
             if (candidate != null && !looksLikeDateOrUnit(candidate.value)) {
                 claimed.add(index)
@@ -138,7 +151,7 @@ class LabelFieldExtractor(
 
         // Pass 2: line containing known manufacturer suffix keywords
         for ((index, line) in lines.withIndex()) {
-            if (index in claimed) continue
+            if (index in claimed || isNoiseLine(line)) continue
             val upper = line.uppercase()
             if (config.manufacturerSuffixKeywords.any { keyword -> upper.contains(keyword) }) {
                 claimed.add(index)
@@ -146,11 +159,11 @@ class LabelFieldExtractor(
             }
         }
 
-        // Pass 3: bottom-most unclaimed multi-word text line (common footer placement)
+        // Pass 3: bottom-most unclaimed multi-word alphabetic line (excluding noise/percentages)
         for (index in lines.indices.reversed()) {
-            if (index in claimed) continue
+            if (index in claimed || isNoiseLine(lines[index])) continue
             val line = lines[index]
-            if (line.split(Regex("""\s+""")).size >= 2 && line.any { it.isLetter() }) {
+            if (line.split(Regex("""\s+""")).size >= 2 && line.count { it.isLetter() } >= 4) {
                 claimed.add(index)
                 return line.trim()
             }
@@ -173,9 +186,32 @@ class LabelFieldExtractor(
             }
         }
 
-        // Pass 2: unclaimed multi-word descriptive line (preferring lines with letters/slashes)
+        // Pass 2: prefer uppercase descriptive lines (product names on labels are typically uppercase)
+        val uppercaseCandidates = lines.indices
+            .filter { it !in claimed && !isNoiseLine(lines[it]) }
+            .filter { idx ->
+                val line = lines[idx]
+                val letters = line.filter { it.isLetter() }
+                letters.length >= 4 &&
+                    letters.all { it.isUpperCase() } &&
+                    (line.contains(" ") || line.contains("/") || line.length >= 8)
+            }
+
+        if (uppercaseCandidates.isNotEmpty()) {
+            val firstIdx = uppercaseCandidates.first()
+            claimed.add(firstIdx)
+            val nextIdx = firstIdx + 1
+            return if (nextIdx in uppercaseCandidates) {
+                claimed.add(nextIdx)
+                "${lines[firstIdx]} ${lines[nextIdx]}".trim()
+            } else {
+                lines[firstIdx].trim()
+            }
+        }
+
+        // Pass 3: fallback to any unclaimed multi-word descriptive line
         val candidateIndex = lines.indices
-            .filter { it !in claimed }
+            .filter { it !in claimed && !isNoiseLine(lines[it]) }
             .firstOrNull { idx ->
                 val line = lines[idx]
                 line.any { it.isLetter() } &&
@@ -198,5 +234,9 @@ class LabelFieldExtractor(
     private fun looksLikeDateOrUnit(token: String): Boolean {
         return config.packingDateStandaloneRegex.matches(token) ||
             config.quantityStandaloneRegex.matches(token)
+    }
+
+    private fun isNoiseLine(line: String): Boolean {
+        return config.ignoreNoiseLineRegex.matches(line)
     }
 }

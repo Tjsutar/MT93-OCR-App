@@ -6,7 +6,7 @@ package com.newland.mt93.ocr.model
  */
 data class ExtractionConfig(
     val productCodeLabelRegex: Regex = Regex(
-        """(?i)(?:product\s*(?:no\.?|number|code)|part\s*(?:no\.?|code)|item\s*(?:no\.?|code)|code)\s*[:\-]?\s*([A-Z0-9][A-Z0-9\-/]{2,19})"""
+        """(?i)(?:product\s*(?:no\.?|number|code)|part\s*(?:no\.?|code)|item\s*(?:no\.?|code)|p\.?\s*no\.?|code)\s*[:\-]?\s*([A-Z0-9][A-Z0-9\-/]{2,19})"""
     ),
     val productCodeStandaloneRegex: Regex = Regex(
         """\b(?=[A-Z0-9\-/]*\d)(?=[A-Z0-9\-/]*[A-Z])[A-Z0-9][A-Z0-9\-/]{3,14}\b"""
@@ -17,6 +17,9 @@ data class ExtractionConfig(
     val quantityStandaloneRegex: Regex = Regex(
         """(?i)\b(\d{1,5}\s*(?:NOS|NO|PCS|PC|SET|SETS|UNIT|UNITS|EA))\b\.?"""
     ),
+    val quantityUnitOnlyRegex: Regex = Regex(
+        """(?i)^(NOS|NO|PCS|PC|SET|SETS|UNIT|UNITS|EA)$"""
+    ),
     val mrpRegex: Regex = Regex(
         """(?i)(?:M\.?R\.?P\.?\s*(?:\(?\s*incl\.?[^:]*\)?)?\s*[:\-]?\s*)?(?:Rs\.?|INR|₹)\s*\.?\s*(\d+(?:[.,]\d{1,2})?)"""
     ),
@@ -24,20 +27,24 @@ data class ExtractionConfig(
         """(?i)M\.?R\.?P\.?\s*[:\-]?\s*(\d+(?:[.,]\d{1,2})?)"""
     ),
     val packingDateLabelRegex: Regex = Regex(
-        """(?i)(?:pkg\.?|pack(?:ing|ed)?|mfg\.?|date)\s*(?:date|dt\.?|on)?\s*[:\-]?\s*([A-Z0-9./\-]{4,14})"""
+        """(?i)(?:pkg\.?|pkd\.?|pack(?:ing|ed)?|mfg\.?|date)\s*(?:date|dt\.?|on)?\s*[:.\-]?\s*([A-Z0-9]{3,5}\.?\s*[/\-]\s*\d{2,4}|\d{1,2}[/\-]\d{2,4})"""
     ),
     val packingDateStandaloneRegex: Regex = Regex(
-        """(?i)\b((?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|SEPT|OCT|NOV|DEC)[A-Z]*\.?\s*[/\-]\s*\d{2,4}|\d{1,2}[/\-]\d{2,4})\b"""
+        """(?i)\b((?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|SEPT|[O0]CT|NOV|DEC)[A-Z]*\.?\s*[/\-]\s*\d{2,4}|\d{1,2}[/\-]\d{2,4})\b"""
     ),
     val manufacturerLabelRegex: Regex = Regex(
         """(?i)(?:mfg\.?\s*by|mfd\.?\s*by|manufactured\s*by|manufacturer|marketed\s*by|packed\s*by)\s*[:\-]?\s*(.+)"""
     ),
     val manufacturerSuffixKeywords: List<String> = listOf(
-        "AUTO CENTRE", "AUTO CENTER", "INDUSTRIES", "ENTERPRISES",
-        "PVT", "LTD", "LIMITED", "CORP", "CORPORATION", "WORKS",
-        "TRADERS", "MOTORS", "AUTOMOBILES", "SPARES", "CO."
+        "AUTO CENTRE", "AUTO CENTER", "AUTO PARTS", "AUTO COMPONENT",
+        "INDUSTRIES", "ENTERPRISES", "PVT", "LTD", "LIMITED",
+        "CORP", "CORPORATION", "WORKS", "TRADERS", "MOTORS",
+        "AUTOMOBILES", "SPARES", "ENGINEERING", "CO."
     ),
     val descriptionLabelRegex: Regex = Regex(
         """(?i)(?:product\s*desc(?:ription)?|desc(?:ription)?|item\s*name|particulars)\s*[:\-]?\s*(.+)"""
+    ),
+    val ignoreNoiseLineRegex: Regex = Regex(
+        """(?i).*(?:\.(?:jpe?g|png|webp|pdf)|whatsapp\s*image|%\s*[A-Z]?$).*"""
     )
 )

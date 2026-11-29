@@ -1,23 +1,34 @@
 package com.newland.mt93.ocr.ui
 
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -39,6 +50,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.newland.mt93.ocr.model.ProductLabelData
@@ -46,16 +61,19 @@ import com.newland.mt93.ocr.model.ProductLabelData
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReviewScreen(
-    labels: List<ProductLabelData>,
+    items: List<ReviewLabelItem>,
     activeIndex: Int,
     onSelectLabel: (Int) -> Unit,
     onUpdateLabel: ((ProductLabelData) -> ProductLabelData) -> Unit,
+    onDiscardCurrent: () -> Unit,
     onRescan: () -> Unit,
     onSaveCurrent: () -> Unit,
     onSaveAll: () -> Unit
 ) {
-    val current = labels.getOrNull(activeIndex)
+    val activeItem = items.getOrNull(activeIndex)
+    val current = activeItem?.data
     var showRawOcr by remember { mutableStateOf(false) }
+    var showCropPreview by remember { mutableStateOf(true) }
 
     Scaffold(
         topBar = {
@@ -64,6 +82,20 @@ fun ReviewScreen(
                 navigationIcon = {
                     IconButton(onClick = onRescan) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Rescan")
+                    }
+                },
+                actions = {
+                    if (current != null) {
+                        IconButton(onClick = onDiscardCurrent) {
+                            Icon(Icons.Default.Close, contentDescription = "Discard this label")
+                        }
+                    }
+                    if (items.size > 1) {
+                        TextButton(onClick = onSaveAll) {
+                            Icon(Icons.Default.DoneAll, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Save All")
+                        }
                     }
                 }
             )
@@ -90,21 +122,27 @@ fun ReviewScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            if (labels.size > 1) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+            if (items.size > 1) {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    labels.forEachIndexed { idx, item ->
+                    itemsIndexed(items) { idx, item ->
+                        val isComplete = item.data.productCode.isNotBlank() && item.data.mrp.isNotBlank()
                         FilterChip(
                             selected = idx == activeIndex,
                             onClick = { onSelectLabel(idx) },
-                            label = {
-                                Text(
-                                    item.productCode.ifBlank { "Label ${idx + 1}" }
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (isComplete) Icons.Default.CheckCircle else Icons.Default.Warning,
+                                    contentDescription = null,
+                                    tint = if (isComplete) Color(0xFF2E7D32) else Color(0xFFEF6C00),
+                                    modifier = Modifier.size(16.dp)
                                 )
+                            },
+                            label = {
+                                Text(item.data.productCode.ifBlank { "Label ${idx + 1}" })
                             }
                         )
                     }
@@ -118,47 +156,76 @@ fun ReviewScreen(
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                OutlinedTextField(
+                val previewBmp = activeItem.previewBitmap
+                if (previewBmp != null && !previewBmp.isRecycled) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "Cropped Label Image",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = { showCropPreview = !showCropPreview }) {
+                                    Text(if (showCropPreview) "Hide" else "Show")
+                                }
+                            }
+                            if (showCropPreview) {
+                                Image(
+                                    bitmap = previewBmp.asImageBitmap(),
+                                    contentDescription = "Cropped label preview",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 170.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color.Black)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                LabeledField(
                     value = current.productCode,
                     onValueChange = { v -> onUpdateLabel { it.copy(productCode = v) } },
-                    label = { Text("Product Code") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    label = "Product Code",
+                    warnIfBlank = true
                 )
-                OutlinedTextField(
+                LabeledField(
                     value = current.quantity,
                     onValueChange = { v -> onUpdateLabel { it.copy(quantity = v) } },
-                    label = { Text("Quantity") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    label = "Quantity",
+                    warnIfBlank = false
                 )
-                OutlinedTextField(
+                LabeledField(
                     value = current.productDescription,
                     onValueChange = { v -> onUpdateLabel { it.copy(productDescription = v) } },
-                    label = { Text("Product Description") },
+                    label = "Product Description",
                     maxLines = 3,
-                    modifier = Modifier.fillMaxWidth()
+                    warnIfBlank = false
                 )
-                OutlinedTextField(
+                LabeledField(
                     value = current.mrp,
                     onValueChange = { v -> onUpdateLabel { it.copy(mrp = v) } },
-                    label = { Text("MRP") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    label = "MRP",
+                    warnIfBlank = true
                 )
-                OutlinedTextField(
+                LabeledField(
                     value = current.packingDate,
                     onValueChange = { v -> onUpdateLabel { it.copy(packingDate = v) } },
-                    label = { Text("Packing Date") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    label = "Packing Date",
+                    warnIfBlank = false
                 )
-                OutlinedTextField(
+                LabeledField(
                     value = current.manufacturer,
                     onValueChange = { v -> onUpdateLabel { it.copy(manufacturer = v) } },
-                    label = { Text("Manufacturer") },
+                    label = "Manufacturer",
                     maxLines = 2,
-                    modifier = Modifier.fillMaxWidth()
+                    warnIfBlank = false
                 )
 
                 Card(modifier = Modifier.fillMaxWidth()) {
@@ -186,47 +253,59 @@ fun ReviewScreen(
             }
 
             Surface(tonalElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onRescan,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(52.dp)
                     ) {
-                        OutlinedButton(
-                            onClick = onRescan,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(52.dp)
-                        ) {
-                            Icon(Icons.Default.Refresh, contentDescription = null)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Rescan")
-                        }
-                        Button(
-                            onClick = onSaveCurrent,
-                            modifier = Modifier
-                                .weight(1.4f)
-                                .height(52.dp)
-                        ) {
-                            Icon(Icons.Default.Check, contentDescription = null)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Confirm & Save")
-                        }
+                        Icon(Icons.Default.Refresh, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Rescan")
                     }
-                    if (labels.size > 1) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        OutlinedButton(
-                            onClick = onSaveAll,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                        ) {
-                            Icon(Icons.Default.DoneAll, contentDescription = null)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Save All ${labels.size} Labels")
-                        }
+                    Button(
+                        onClick = onSaveCurrent,
+                        modifier = Modifier
+                            .weight(1.4f)
+                            .height(52.dp)
+                    ) {
+                        Icon(Icons.Default.Check, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Confirm & Save")
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun LabeledField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    maxLines: Int = 1,
+    warnIfBlank: Boolean
+) {
+    val isMissing = warnIfBlank && value.isBlank()
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        singleLine = maxLines == 1,
+        maxLines = maxLines,
+        supportingText = if (isMissing) {
+            { Text("Not detected — verify label image and enter manually") }
+        } else {
+            null
+        },
+        isError = isMissing,
+        modifier = Modifier.fillMaxWidth()
+    )
 }

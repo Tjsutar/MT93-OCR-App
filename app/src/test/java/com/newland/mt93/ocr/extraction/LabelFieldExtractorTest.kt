@@ -85,6 +85,36 @@ class LabelFieldExtractorTest {
         assertEquals("", result.packingDate)
     }
 
+    @Test
+    fun extractsRealWorldNoisyOcrWithSplitQuantityAndPkdOnPrefix() {
+        val raw = """
+            Teb Settings
+            P.NO.
+            PKD. ON.0CT./26lnclustve of al taes)
+            M.R.P. Rs.162.00
+            WEGOIJUPITER
+            SEAT CLEATCHER
+            1195WG
+            1
+            NOS
+            PRECISIOW AUTO PARTS
+            QTY.
+            WhatsApp Image 2026-11-29 at 09,43.27 (1).jpeg
+            45% D
+        """.trimIndent()
+
+        val doc = docFromLines(raw.lines())
+        val result = extractor.extract(doc)
+
+        assertEquals("1195WG", result.productCode)
+        assertEquals("1 NOS", result.quantity)
+        assertEquals("WEGOIJUPITER SEAT CLEATCHER", result.productDescription)
+        assertEquals("162.00", result.mrp)
+        assertEquals("0CT./26", result.packingDate)
+        assertEquals("PRECISIOW AUTO PARTS", result.manufacturer)
+        assertEquals(raw, result.rawOcrText)
+    }
+
     private fun docFromLines(lines: List<String>): OcrDocument {
         val ocrLines = lines.map { OcrLine(text = it.trim()) }
         return OcrDocument(

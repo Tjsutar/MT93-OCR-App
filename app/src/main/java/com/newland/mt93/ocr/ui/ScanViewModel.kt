@@ -21,11 +21,16 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+data class ReviewLabelItem(
+    val data: ProductLabelData,
+    val previewBitmap: Bitmap? = null
+)
+
 data class ScanUiState(
     val status: ScanStatus = ScanStatus.IDLE,
     val capturedBitmap: Bitmap? = null,
     val cropRegions: List<NormalizedCropRect> = emptyList(),
-    val extractedLabels: List<ProductLabelData> = emptyList(),
+    val reviewItems: List<ReviewLabelItem> = emptyList(),
     val activeLabelIndex: Int = 0,
     val errorMessage: String? = null,
     val saveSuccessMessage: String? = null
@@ -54,12 +59,13 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.value.capturedBitmap?.let { previous ->
             if (previous !== bitmap && !previous.isRecycled) previous.recycle()
         }
+        recycleReviewPreviews()
         _uiState.update {
             it.copy(
                 status = ScanStatus.CROPPING,
                 capturedBitmap = bitmap,
                 cropRegions = emptyList(),
-                extractedLabels = emptyList(),
+                reviewItems = emptyList(),
                 activeLabelIndex = 0,
                 errorMessage = null
             )
@@ -110,14 +116,17 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             try {
-                val documents = multiLabelDetector.recognizeLabels(bitmap, manualRegions)
-                val labels = documents.mapIndexed { idx, doc ->
-                    fieldExtractor.extract(doc, labelIndex = idx)
+                val crops = multiLabelDetector.recognizeLabels(bitmap, manualRegions)
+                val items = crops.mapIndexed { idx, crop ->
+                    ReviewLabelItem(
+                        data = fieldExtractor.extract(crop.document, labelIndex = idx),
+                        previewBitmap = crop.previewBitmap
+                    )
                 }
                 _uiState.update {
                     it.copy(
                         status = ScanStatus.READY_FOR_REVIEW,
-                        extractedLabels = labels,
+                        reviewItems = items,
                         activeLabelIndex = 0,
                         errorMessage = null
                     )
@@ -138,6 +147,7 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.value.capturedBitmap?.let { bmp ->
             if (!bmp.isRecycled) bmp.recycle()
         }
+        recycleReviewPreviews()
         _uiState.update {
             ScanUiState(status = ScanStatus.IDLE)
         }
@@ -145,7 +155,7 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectLabelIndex(index: Int) {
         _uiState.update { state ->
-            if (index in state.extractedLabels.indices) {
+            if (index in state.reviewItems.indices) {
                 state.copy(activeLabelIndex = index)
             } else {
                 state
@@ -156,27 +166,47 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
     fun updateActiveLabel(transform: (ProductLabelData) -> ProductLabelData) {
         _uiState.update { state ->
             val idx = state.activeLabelIndex
-            if (idx !in state.extractedLabels.indices) return@update state
-            val updated = state.extractedLabels.toMutableList()
-            updated[idx] = transform(updated[idx])
-            state.copy(extractedLabels = updated)
+            if (idx !in state.reviewItems.indices) return@update state
+            val updated = state.reviewItems.toMutableList()
+            val item = updated[idx]
+            updated[idx] = item.copy(data = transform(item.data))
+            state.copy(reviewItems = updated)
+        }
+    }
+
+    fun discardActiveLabel(onNoLabelsLeft: () -> Unit) {
+        val state = _uiState.value
+        val idx = state.activeLabelIndex
+        if (idx !in state.reviewItems.indices) return
+
+        val removed = state.reviewItems[idx]
+        removed.previewBitmap?.let { if (!it.isRecycled) it.recycle() }
+
+        val remaining = state.reviewItems.toMutableList().apply { removeAt(idx) }
+        val nextIdx = idx.coerceAtMost((remaining.size - 1).coerceAtLeast(0))
+        _uiState.update {
+            it.copy(reviewItems = remaining, activeLabelIndex = nextIdx)
+        }
+        if (remaining.isEmpty()) {
+            onNoLabelsLeft()
         }
     }
 
     fun saveActiveLabel(onSaved: (remainingCount: Int) -> Unit) {
         val state = _uiState.value
         val idx = state.activeLabelIndex
-        val current = state.extractedLabels.getOrNull(idx) ?: return
+        val current = state.reviewItems.getOrNull(idx) ?: return
 
         viewModelScope.launch {
-            repository.saveRecord(ScannedRecord.fromLabelData(current))
-            val remaining = state.extractedLabels.toMutableList().apply { removeAt(idx) }
+            repository.saveRecord(ScannedRecord.fromLabelData(current.data))
+            current.previewBitmap?.let { if (!it.isRecycled) it.recycle() }
+            val remaining = state.reviewItems.toMutableList().apply { removeAt(idx) }
             val nextIdx = idx.coerceAtMost((remaining.size - 1).coerceAtLeast(0))
             _uiState.update {
                 it.copy(
-                    extractedLabels = remaining,
+                    reviewItems = remaining,
                     activeLabelIndex = nextIdx,
-                    saveSuccessMessage = "Saved ${current.productCode.ifBlank { "record" }}"
+                    saveSuccessMessage = "Saved ${current.data.productCode.ifBlank { "record" }}"
                 )
             }
             onSaved(remaining.size)
@@ -184,16 +214,17 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveAllLabels(onSavedAll: () -> Unit) {
-        val labels = _uiState.value.extractedLabels
-        if (labels.isEmpty()) return
+        val items = _uiState.value.reviewItems
+        if (items.isEmpty()) return
 
         viewModelScope.launch {
-            repository.saveAll(labels.map { ScannedRecord.fromLabelData(it) })
+            repository.saveAll(items.map { ScannedRecord.fromLabelData(it.data) })
+            recycleReviewPreviews()
             _uiState.update {
                 it.copy(
-                    extractedLabels = emptyList(),
+                    reviewItems = emptyList(),
                     activeLabelIndex = 0,
-                    saveSuccessMessage = "Saved ${labels.size} record(s)"
+                    saveSuccessMessage = "Saved ${items.size} record(s)"
                 )
             }
             onSavedAll()
@@ -206,13 +237,16 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun clearMessages() {
-        _uiState.update { it.copy(errorMessage = null, saveSuccessMessage = null) }
+    private fun recycleReviewPreviews() {
+        _uiState.value.reviewItems.forEach { item ->
+            item.previewBitmap?.let { if (!it.isRecycled) it.recycle() }
+        }
     }
 
     override fun onCleared() {
         super.onCleared()
         _uiState.value.capturedBitmap?.let { if (!it.isRecycled) it.recycle() }
+        recycleReviewPreviews()
         ocrEngine.close()
     }
 }
