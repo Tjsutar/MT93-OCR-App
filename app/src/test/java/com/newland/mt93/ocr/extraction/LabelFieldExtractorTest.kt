@@ -1,0 +1,95 @@
+package com.newland.mt93.ocr.extraction
+
+import com.newland.mt93.ocr.model.OcrBlock
+import com.newland.mt93.ocr.model.OcrDocument
+import com.newland.mt93.ocr.model.OcrLine
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class LabelFieldExtractorTest {
+
+    private val extractor = LabelFieldExtractor()
+
+    @Test
+    fun extractsReferenceSampleLabelFields() {
+        val raw = """
+            Product Number: 1195WG
+            Quantity: 1 NOS
+            Product Description: SEAT CLEATCHER WEGO/JUPITER
+            MRP: Rs.162.00
+            Packing Date: OCT./26
+            Manufacturer: NEW KAPOOR AUTO CENTRE
+        """.trimIndent()
+
+        val doc = docFromLines(raw.lines())
+        val result = extractor.extract(doc)
+
+        assertEquals("1195WG", result.productCode)
+        assertEquals("1 NOS", result.quantity)
+        assertEquals("SEAT CLEATCHER WEGO/JUPITER", result.productDescription)
+        assertEquals("162.00", result.mrp)
+        assertEquals("OCT./26", result.packingDate)
+        assertEquals("NEW KAPOOR AUTO CENTRE", result.manufacturer)
+        assertEquals(raw, result.rawOcrText)
+    }
+
+    @Test
+    fun extractsUnlabeledLayoutVariationsDynamically() {
+        val raw = """
+            1195WG
+            SEAT CLEATCHER WEGO/JUPITER
+            1 NOS
+            Rs.162.00
+            OCT./26
+            NEW KAPOOR AUTO CENTRE
+        """.trimIndent()
+
+        val doc = docFromLines(raw.lines())
+        val result = extractor.extract(doc)
+
+        assertEquals("1195WG", result.productCode)
+        assertEquals("1 NOS", result.quantity)
+        assertEquals("SEAT CLEATCHER WEGO/JUPITER", result.productDescription)
+        assertEquals("162.00", result.mrp)
+        assertEquals("OCT./26", result.packingDate)
+        assertEquals("NEW KAPOOR AUTO CENTRE", result.manufacturer)
+    }
+
+    @Test
+    fun preservesUncertainOcrCharactersWithoutSilentCorrection() {
+        val raw = """
+            Product Number: II95WG
+            Quantity: O1 NOS
+            MRP: Rs.162.00
+        """.trimIndent()
+
+        val doc = docFromLines(raw.lines())
+        val result = extractor.extract(doc)
+
+        assertEquals("II95WG", result.productCode)
+        assertEquals(raw, result.rawOcrText)
+    }
+
+    @Test
+    fun handlesPartiallyObstructedLabelGracefully() {
+        val raw = """
+            1195WG
+            Rs.162.00
+        """.trimIndent()
+
+        val doc = docFromLines(raw.lines())
+        val result = extractor.extract(doc)
+
+        assertEquals("1195WG", result.productCode)
+        assertEquals("162.00", result.mrp)
+        assertEquals("", result.packingDate)
+    }
+
+    private fun docFromLines(lines: List<String>): OcrDocument {
+        val ocrLines = lines.map { OcrLine(text = it.trim()) }
+        return OcrDocument(
+            fullText = lines.joinToString("\n"),
+            blocks = listOf(OcrBlock(text = lines.joinToString("\n"), lines = ocrLines))
+        )
+    }
+}

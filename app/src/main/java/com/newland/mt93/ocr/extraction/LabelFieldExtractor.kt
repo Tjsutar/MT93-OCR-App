@@ -1,0 +1,202 @@
+package com.newland.mt93.ocr.extraction
+
+import com.newland.mt93.ocr.model.ExtractionConfig
+import com.newland.mt93.ocr.model.OcrDocument
+import com.newland.mt93.ocr.model.ProductLabelData
+
+/**
+ * Dynamically extracts structured product fields from ML Kit OCR output using
+ * configurable regular expressions and line-level contextual matching.
+ *
+ * Uncertain OCR characters (e.g., O/0, I/1, S/5) are never silently auto-corrected;
+ * the unmodified [OcrDocument.fullText] is preserved in [ProductLabelData.rawOcrText].
+ */
+class LabelFieldExtractor(
+    private val config: ExtractionConfig = ExtractionConfig()
+) {
+
+    fun extract(document: OcrDocument, labelIndex: Int = 0): ProductLabelData {
+        val lines = document.blocks
+            .flatMap { it.lines }
+            .map { it.text.trim() }
+            .filter { it.isNotEmpty() }
+            .ifEmpty {
+                document.fullText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            }
+
+        val claimedIndices = mutableSetOf<Int>()
+
+        val mrp = extractMrp(lines, claimedIndices)
+        val quantity = extractQuantity(lines, claimedIndices)
+        val packingDate = extractPackingDate(lines, claimedIndices)
+        val productCode = extractProductCode(lines, claimedIndices)
+        val manufacturer = extractManufacturer(lines, claimedIndices)
+        val description = extractDescription(lines, claimedIndices)
+
+        return ProductLabelData(
+            labelIndex = labelIndex,
+            productCode = productCode,
+            quantity = quantity,
+            productDescription = description,
+            mrp = mrp,
+            packingDate = packingDate,
+            manufacturer = manufacturer,
+            rawOcrText = document.fullText
+        )
+    }
+
+    private fun extractMrp(lines: List<String>, claimed: MutableSet<Int>): String {
+        for ((index, line) in lines.withIndex()) {
+            val match = config.mrpRegex.find(line)
+                ?: config.mrpLabelOnlyRegex.find(line)
+            if (match != null) {
+                claimed.add(index)
+                return match.groupValues[1].trim()
+            }
+        }
+        return ""
+    }
+
+    private fun extractQuantity(lines: List<String>, claimed: MutableSet<Int>): String {
+        for ((index, line) in lines.withIndex()) {
+            val match = config.quantityLabelRegex.find(line)
+                ?: config.quantityStandaloneRegex.find(line)
+            if (match != null) {
+                claimed.add(index)
+                return match.groupValues[1].trim().replace(Regex("""\s+"""), " ")
+            }
+        }
+        return ""
+    }
+
+    private fun extractPackingDate(lines: List<String>, claimed: MutableSet<Int>): String {
+        for ((index, line) in lines.withIndex()) {
+            val labelMatch = config.packingDateLabelRegex.find(line)
+            if (labelMatch != null) {
+                claimed.add(index)
+                return labelMatch.groupValues[1].trim()
+            }
+        }
+        for ((index, line) in lines.withIndex()) {
+            if (index in claimed) continue
+            val standalone = config.packingDateStandaloneRegex.find(line)
+            if (standalone != null) {
+                claimed.add(index)
+                return standalone.groupValues[1].trim()
+            }
+        }
+        return ""
+    }
+
+    private fun extractProductCode(lines: List<String>, claimed: MutableSet<Int>): String {
+        // Pass 1: explicit label prefix (same line or next line)
+        for ((index, line) in lines.withIndex()) {
+            val match = config.productCodeLabelRegex.find(line)
+            if (match != null) {
+                claimed.add(index)
+                return match.groupValues[1].trim()
+            }
+            if (isHeaderOnly(line, listOf("product number", "product no", "product code", "part no")) &&
+                index + 1 < lines.size
+            ) {
+                val nextLine = lines[index + 1]
+                val nextToken = config.productCodeStandaloneRegex.find(nextLine)
+                if (nextToken != null) {
+                    claimed.add(index)
+                    claimed.add(index + 1)
+                    return nextToken.value.trim()
+                }
+            }
+        }
+
+        // Pass 2: standalone alphanumeric product code on unclaimed lines
+        for ((index, line) in lines.withIndex()) {
+            if (index in claimed) continue
+            val candidate = config.productCodeStandaloneRegex.find(line)
+            if (candidate != null && !looksLikeDateOrUnit(candidate.value)) {
+                claimed.add(index)
+                return candidate.value.trim()
+            }
+        }
+        return ""
+    }
+
+    private fun extractManufacturer(lines: List<String>, claimed: MutableSet<Int>): String {
+        // Pass 1: explicit manufacturer label
+        for ((index, line) in lines.withIndex()) {
+            val match = config.manufacturerLabelRegex.find(line)
+            if (match != null) {
+                val value = match.groupValues[1].trim()
+                claimed.add(index)
+                if (value.isNotEmpty()) return value
+                if (index + 1 < lines.size && index + 1 !in claimed) {
+                    claimed.add(index + 1)
+                    return lines[index + 1].trim()
+                }
+            }
+        }
+
+        // Pass 2: line containing known manufacturer suffix keywords
+        for ((index, line) in lines.withIndex()) {
+            if (index in claimed) continue
+            val upper = line.uppercase()
+            if (config.manufacturerSuffixKeywords.any { keyword -> upper.contains(keyword) }) {
+                claimed.add(index)
+                return line.trim()
+            }
+        }
+
+        // Pass 3: bottom-most unclaimed multi-word text line (common footer placement)
+        for (index in lines.indices.reversed()) {
+            if (index in claimed) continue
+            val line = lines[index]
+            if (line.split(Regex("""\s+""")).size >= 2 && line.any { it.isLetter() }) {
+                claimed.add(index)
+                return line.trim()
+            }
+        }
+        return ""
+    }
+
+    private fun extractDescription(lines: List<String>, claimed: MutableSet<Int>): String {
+        // Pass 1: explicit description label
+        for ((index, line) in lines.withIndex()) {
+            val match = config.descriptionLabelRegex.find(line)
+            if (match != null) {
+                val value = match.groupValues[1].trim()
+                claimed.add(index)
+                if (value.isNotEmpty()) return value
+                if (index + 1 < lines.size && index + 1 !in claimed) {
+                    claimed.add(index + 1)
+                    return lines[index + 1].trim()
+                }
+            }
+        }
+
+        // Pass 2: unclaimed multi-word descriptive line (preferring lines with letters/slashes)
+        val candidateIndex = lines.indices
+            .filter { it !in claimed }
+            .firstOrNull { idx ->
+                val line = lines[idx]
+                line.any { it.isLetter() } &&
+                    (line.contains(" ") || line.contains("/")) &&
+                    line.length >= 4
+            }
+
+        if (candidateIndex != null) {
+            claimed.add(candidateIndex)
+            return lines[candidateIndex].trim()
+        }
+        return ""
+    }
+
+    private fun isHeaderOnly(line: String, headers: List<String>): Boolean {
+        val normalized = line.lowercase().trimEnd(':', '-', ' ')
+        return headers.any { normalized == it }
+    }
+
+    private fun looksLikeDateOrUnit(token: String): Boolean {
+        return config.packingDateStandaloneRegex.matches(token) ||
+            config.quantityStandaloneRegex.matches(token)
+    }
+}
