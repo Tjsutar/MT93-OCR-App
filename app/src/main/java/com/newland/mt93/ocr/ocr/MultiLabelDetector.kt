@@ -74,64 +74,66 @@ class MultiLabelDetector(private val ocrEngine: MlKitOcrEngine) {
         return Bitmap.createScaledBitmap(source, w, h, true)
     }
 
-    /**
-     * Groups OCR blocks into separate label bounding boxes when significant horizontal
-     * or vertical whitespace separates distinct labels in the same photo.
-     */
-    internal fun clusterLabelRegions(
-        blocks: List<OcrBlock>,
-        imageWidth: Int,
-        imageHeight: Int
-    ): List<OcrBoundingBox> {
-        val boxes = blocks.mapNotNull { it.boundingBox }
-        if (boxes.size <= 1) return boxes
+    companion object {
+        /**
+         * Groups OCR blocks into separate label bounding boxes when significant horizontal
+         * or vertical whitespace separates distinct labels in the same photo.
+         */
+        fun clusterLabelRegions(
+            blocks: List<OcrBlock>,
+            imageWidth: Int,
+            imageHeight: Int
+        ): List<OcrBoundingBox> {
+            val boxes = blocks.mapNotNull { it.boundingBox }
+            if (boxes.size <= 1) return boxes
 
-        val horizontalGapThreshold = (imageWidth * 0.08f).toInt().coerceAtLeast(32)
-        val verticalGapThreshold = (imageHeight * 0.10f).toInt().coerceAtLeast(40)
+            val horizontalGapThreshold = (imageWidth * 0.08f).toInt().coerceAtLeast(32)
+            val verticalGapThreshold = (imageHeight * 0.10f).toInt().coerceAtLeast(40)
 
-        val visited = BooleanArray(boxes.size)
-        val clusters = mutableListOf<OcrBoundingBox>()
+            val visited = BooleanArray(boxes.size)
+            val clusters = mutableListOf<OcrBoundingBox>()
 
-        for (i in boxes.indices) {
-            if (visited[i]) continue
-            visited[i] = true
-            val queue = ArrayDeque<Int>()
-            queue.add(i)
+            for (i in boxes.indices) {
+                if (visited[i]) continue
+                visited[i] = true
+                val queue = ArrayDeque<Int>()
+                queue.add(i)
 
-            var minL = boxes[i].left
-            var minT = boxes[i].top
-            var maxR = boxes[i].right
-            var maxB = boxes[i].bottom
+                var minL = boxes[i].left
+                var minT = boxes[i].top
+                var maxR = boxes[i].right
+                var maxB = boxes[i].bottom
 
-            while (queue.isNotEmpty()) {
-                val curr = boxes[queue.removeFirst()]
-                for (j in boxes.indices) {
-                    if (visited[j]) continue
-                    if (areSameLabelCluster(curr, boxes[j], horizontalGapThreshold, verticalGapThreshold)) {
-                        visited[j] = true
-                        queue.add(j)
-                        minL = min(minL, boxes[j].left)
-                        minT = min(minT, boxes[j].top)
-                        maxR = max(maxR, boxes[j].right)
-                        maxB = max(maxB, boxes[j].bottom)
+                while (queue.isNotEmpty()) {
+                    val curr = boxes[queue.removeFirst()]
+                    for (j in boxes.indices) {
+                        if (visited[j]) continue
+                        if (areSameLabelCluster(curr, boxes[j], horizontalGapThreshold, verticalGapThreshold)) {
+                            visited[j] = true
+                            queue.add(j)
+                            minL = min(minL, boxes[j].left)
+                            minT = min(minT, boxes[j].top)
+                            maxR = max(maxR, boxes[j].right)
+                            maxB = max(maxB, boxes[j].bottom)
+                        }
                     }
                 }
+                clusters.add(OcrBoundingBox(minL, minT, maxR, maxB))
             }
-            clusters.add(OcrBoundingBox(minL, minT, maxR, maxB))
+
+            // Order top-to-bottom, then left-to-right
+            return clusters.sortedWith(compareBy({ it.top / 100 }, { it.left }))
         }
 
-        // Order top-to-bottom, then left-to-right
-        return clusters.sortedWith(compareBy({ it.top / 100 }, { it.left }))
-    }
-
-    private fun areSameLabelCluster(
-        a: OcrBoundingBox,
-        b: OcrBoundingBox,
-        hGap: Int,
-        vGap: Int
-    ): Boolean {
-        val horizontalDist = max(0, max(a.left - b.right, b.left - a.right))
-        val verticalDist = max(0, max(a.top - b.bottom, b.top - a.bottom))
-        return horizontalDist <= hGap && verticalDist <= vGap
+        private fun areSameLabelCluster(
+            a: OcrBoundingBox,
+            b: OcrBoundingBox,
+            hGap: Int,
+            vGap: Int
+        ): Boolean {
+            val horizontalDist = max(0, max(a.left - b.right, b.left - a.right))
+            val verticalDist = max(0, max(a.top - b.bottom, b.top - a.bottom))
+            return horizontalDist <= hGap && verticalDist <= vGap
+        }
     }
 }

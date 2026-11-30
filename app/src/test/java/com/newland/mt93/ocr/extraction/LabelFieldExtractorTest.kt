@@ -3,6 +3,7 @@ package com.newland.mt93.ocr.extraction
 import com.newland.mt93.ocr.model.OcrBlock
 import com.newland.mt93.ocr.model.OcrDocument
 import com.newland.mt93.ocr.model.OcrLine
+import com.newland.mt93.ocr.model.ProcessType
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -113,6 +114,31 @@ class LabelFieldExtractorTest {
         assertEquals("0CT./26", result.packingDate)
         assertEquals("PRECISIOW AUTO PARTS", result.manufacturer)
         assertEquals(raw, result.rawOcrText)
+    }
+
+    @Test
+    fun ignoresQtyHeaderAfterPNoAndExtractsMkdByManufacturer() {
+        val raw = """
+            P.NO. QTY.
+            1195WG 1 NOS
+            SEAT CLEATCHER
+            WEGO/JUPITER
+            M.R.P. Rs.162.00
+            PKD. ON.0cT/26
+            (lnclusive of all taxes
+            Mkd By : NEW KAPOOR AUTasENTRE (
+        """.trimIndent()
+
+        val doc = docFromLines(raw.lines())
+        val result = extractor.extract(doc, processType = ProcessType.OUT)
+
+        assertEquals(ProcessType.OUT, result.processType)
+        assertEquals("1195WG", result.productCode)
+        assertEquals("1 NOS", result.quantity)
+        assertEquals("SEAT CLEATCHER WEGO/JUPITER", result.productDescription)
+        assertEquals("162.00", result.mrp)
+        assertEquals("0cT/26", result.packingDate)
+        assertEquals("NEW KAPOOR AUTasENTRE (", result.manufacturer)
     }
 
     private fun docFromLines(lines: List<String>): OcrDocument {

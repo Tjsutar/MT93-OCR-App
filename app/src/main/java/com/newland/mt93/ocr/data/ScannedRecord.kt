@@ -8,6 +8,7 @@ import com.newland.mt93.ocr.model.ProductLabelData
 data class ScannedRecord(
     @PrimaryKey(autoGenerate = true)
     val id: Long = 0L,
+    val processType: String = "IN",
     val productCode: String,
     val quantity: String,
     val productDescription: String,
@@ -19,6 +20,7 @@ data class ScannedRecord(
 ) {
     companion object {
         fun fromLabelData(data: ProductLabelData): ScannedRecord = ScannedRecord(
+            processType = data.processType.name,
             productCode = data.productCode.trim(),
             quantity = data.quantity.trim(),
             productDescription = data.productDescription.trim(),

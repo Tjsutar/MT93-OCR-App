@@ -21,14 +21,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Article
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DoneAll
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -39,6 +39,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,8 +57,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import com.newland.mt93.ocr.model.ProcessType
 import com.newland.mt93.ocr.model.ProductLabelData
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -72,7 +78,7 @@ fun ReviewScreen(
 ) {
     val activeItem = items.getOrNull(activeIndex)
     val current = activeItem?.data
-    var showRawOcr by remember { mutableStateOf(false) }
+    var showRawModal by remember { mutableStateOf(false) }
     var showCropPreview by remember { mutableStateOf(true) }
 
     Scaffold(
@@ -189,6 +195,28 @@ fun ReviewScreen(
                     }
                 }
 
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Process", style = MaterialTheme.typography.labelLarge)
+                    SingleChoiceSegmentedButtonRow {
+                        ProcessType.entries.forEachIndexed { index, type ->
+                            SegmentedButton(
+                                selected = current.processType == type,
+                                onClick = { onUpdateLabel { it.copy(processType = type) } },
+                                shape = SegmentedButtonDefaults.itemShape(
+                                    index = index,
+                                    count = ProcessType.entries.size
+                                )
+                            ) {
+                                Text(type.label)
+                            }
+                        }
+                    }
+                }
+
                 LabeledField(
                     value = current.productCode,
                     onValueChange = { v -> onUpdateLabel { it.copy(productCode = v) } },
@@ -228,27 +256,13 @@ fun ReviewScreen(
                     warnIfBlank = false
                 )
 
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        TextButton(
-                            onClick = { showRawOcr = !showRawOcr },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Original OCR Text (Verify O/0, I/1, S/5)")
-                            Spacer(modifier = Modifier.weight(1f))
-                            Icon(
-                                if (showRawOcr) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                contentDescription = null
-                            )
-                        }
-                        if (showRawOcr) {
-                            Text(
-                                text = current.rawOcrText.ifBlank { "(empty)" },
-                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                modifier = Modifier.padding(top = 4.dp)
-                            )
-                        }
-                    }
+                OutlinedButton(
+                    onClick = { showRawModal = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.Article, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("View Raw OCR Text (Verify O/0, I/1, S/5)")
                 }
             }
 
@@ -283,6 +297,46 @@ fun ReviewScreen(
             }
         }
     }
+
+    if (showRawModal && current != null) {
+        RawOcrTextModal(
+            rawText = current.rawOcrText,
+            onDismiss = { showRawModal = false }
+        )
+    }
+}
+
+@Composable
+fun RawOcrTextModal(
+    rawText: String,
+    onDismiss: () -> Unit
+) {
+    val clipboard = LocalClipboardManager.current
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Raw OCR Text") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    text = rawText.ifBlank { "(empty)" },
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { clipboard.setText(AnnotatedString(rawText)) }) {
+                Text("Copy")
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
 }
 
 @Composable

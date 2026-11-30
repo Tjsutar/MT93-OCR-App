@@ -1,10 +1,12 @@
 package com.newland.mt93.ocr.camera
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
@@ -12,6 +14,12 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import com.newland.mt93.ocr.model.OcrBlock
+import com.newland.mt93.ocr.model.OcrBoundingBox
+import com.newland.mt93.ocr.ocr.MultiLabelDetector
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -24,7 +32,7 @@ import kotlin.coroutines.resumeWithException
 
 /**
  * Manages CameraX lifecycle, rear camera binding, continuous/tap autofocus,
- * and high-clarity image capture for the NLS-MT93 handheld.
+ * throttled live label detection (Google Lens-style), and high-clarity capture.
  */
 class CameraController(private val context: Context) {
 
@@ -32,10 +40,17 @@ class CameraController(private val context: Context) {
     private var camera: Camera? = null
     private var cameraProvider: ProcessCameraProvider? = null
     private val captureExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val liveRecognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
+    @Volatile
+    private var lastAnalysisTimeMs: Long = 0L
+
+    @SuppressLint("UnsafeOptInUsageError")
     fun bindToPreview(
         lifecycleOwner: LifecycleOwner,
         previewView: PreviewView,
+        onLiveBoxesDetected: (List<NormalizedCropRect>) -> Unit,
         onError: (Throwable) -> Unit
     ) {
         val providerFuture = ProcessCameraProvider.getInstance(context)
@@ -53,13 +68,62 @@ class CameraController(private val context: Context) {
                     .build()
                 imageCapture = capture
 
+                val analysis = ImageAnalysis.Builder()
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .build()
+                    .also { imageAnalysis ->
+                        imageAnalysis.setAnalyzer(analysisExecutor) { imageProxy ->
+                            val now = System.currentTimeMillis()
+                            if (now - lastAnalysisTimeMs < 600L) {
+                                imageProxy.close()
+                                return@setAnalyzer
+                            }
+                            val mediaImage = imageProxy.image
+                            if (mediaImage == null) {
+                                imageProxy.close()
+                                return@setAnalyzer
+                            }
+                            lastAnalysisTimeMs = now
+                            val rotation = imageProxy.imageInfo.rotationDegrees
+                            val uprightW = if (rotation == 90 || rotation == 270) imageProxy.height else imageProxy.width
+                            val uprightH = if (rotation == 90 || rotation == 270) imageProxy.width else imageProxy.height
+
+                            val inputImage = InputImage.fromMediaImage(mediaImage, rotation)
+                            liveRecognizer.process(inputImage)
+                                .addOnSuccessListener { result ->
+                                    val blocks = result.textBlocks.mapNotNull { b ->
+                                        val r = b.boundingBox ?: return@mapNotNull null
+                                        OcrBlock(
+                                            text = b.text,
+                                            lines = emptyList(),
+                                            boundingBox = OcrBoundingBox(r.left, r.top, r.right, r.bottom)
+                                        )
+                                    }
+                                    val clusters = MultiLabelDetector.clusterLabelRegions(blocks, uprightW, uprightH)
+                                    val normalized = clusters.map { box ->
+                                        NormalizedCropRect(
+                                            left = (box.left.toFloat() / uprightW) - 0.02f,
+                                            top = (box.top.toFloat() / uprightH) - 0.02f,
+                                            right = (box.right.toFloat() / uprightW) + 0.02f,
+                                            bottom = (box.bottom.toFloat() / uprightH) + 0.02f
+                                        ).clamped()
+                                    }
+                                    onLiveBoxesDetected(normalized)
+                                }
+                                .addOnCompleteListener {
+                                    imageProxy.close()
+                                }
+                        }
+                    }
+
                 val cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
                 provider.unbindAll()
                 camera = provider.bindToLifecycle(
                     lifecycleOwner,
                     cameraSelector,
                     preview,
-                    capture
+                    capture,
+                    analysis
                 )
             } catch (t: Throwable) {
                 onError(t)
@@ -126,6 +190,8 @@ class CameraController(private val context: Context) {
 
     fun release() {
         cameraProvider?.unbindAll()
+        liveRecognizer.close()
         captureExecutor.shutdown()
+        analysisExecutor.shutdown()
     }
 }

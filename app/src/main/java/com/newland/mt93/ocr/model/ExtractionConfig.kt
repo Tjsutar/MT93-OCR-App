@@ -11,6 +11,10 @@ data class ExtractionConfig(
     val productCodeStandaloneRegex: Regex = Regex(
         """\b(?=[A-Z0-9\-/]*\d)(?=[A-Z0-9\-/]*[A-Z])[A-Z0-9][A-Z0-9\-/]{3,14}\b"""
     ),
+    val reservedHeaderTokens: Set<String> = setOf(
+        "QTY", "QUANTITY", "NOS", "MRP", "PKD", "DATE",
+        "NO", "CODE", "PART", "ITEM", "DESC", "DESCRIPTION"
+    ),
     val quantityLabelRegex: Regex = Regex(
         """(?i)(?:qty\.?|quantity|pack\s*qty)\s*[:\-]?\s*(\d+\s*(?:NOS|NO|PCS|PC|SET|SETS|UNIT|UNITS|EA|KG|G|GM|ML|L)\b\.?)"""
     ),
@@ -21,7 +25,7 @@ data class ExtractionConfig(
         """(?i)^(NOS|NO|PCS|PC|SET|SETS|UNIT|UNITS|EA)$"""
     ),
     val mrpRegex: Regex = Regex(
-        """(?i)(?:M\.?R\.?P\.?\s*(?:\(?\s*incl\.?[^:]*\)?)?\s*[:\-]?\s*)?(?:Rs\.?|INR|₹)\s*\.?\s*(\d+(?:[.,]\d{1,2})?)"""
+        """(?i)(?:M\.?R\.?P\.?\s*(?:\(?\s*incl\.?[^:]*\)?)?\s*[:\-]?\s*)?(?:Rs\.?|INR|₹|As\.?)\s*\.?\s*(\d+(?:[.,]\d{1,2})?)"""
     ),
     val mrpLabelOnlyRegex: Regex = Regex(
         """(?i)M\.?R\.?P\.?\s*[:\-]?\s*(\d+(?:[.,]\d{1,2})?)"""
@@ -33,7 +37,7 @@ data class ExtractionConfig(
         """(?i)\b((?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|SEPT|[O0]CT|NOV|DEC)[A-Z]*\.?\s*[/\-]\s*\d{2,4}|\d{1,2}[/\-]\d{2,4})\b"""
     ),
     val manufacturerLabelRegex: Regex = Regex(
-        """(?i)(?:mfg\.?\s*by|mfd\.?\s*by|manufactured\s*by|manufacturer|marketed\s*by|packed\s*by)\s*[:\-]?\s*(.+)"""
+        """(?i)(?:mfg\.?\s*by|mfd\.?\s*by|mkd\.?\s*by|mktd\.?\s*by|manufactured\s*by|manufacturer|marketed\s*by|packed\s*by)\s*[:\-]?\s*(.+)"""
     ),
     val manufacturerSuffixKeywords: List<String> = listOf(
         "AUTO CENTRE", "AUTO CENTER", "AUTO PARTS", "AUTO COMPONENT",
@@ -45,6 +49,6 @@ data class ExtractionConfig(
         """(?i)(?:product\s*desc(?:ription)?|desc(?:ription)?|item\s*name|particulars)\s*[:\-]?\s*(.+)"""
     ),
     val ignoreNoiseLineRegex: Regex = Regex(
-        """(?i).*(?:\.(?:jpe?g|png|webp|pdf)|whatsapp\s*image|%\s*[A-Z]?$).*"""
+        """(?i).*(?:\.(?:jpe?g|png|webp|pdf)|whatsapp\s*image|%\s*[A-Z]?$|inclusive\s+of\s+all\s+taxes|incl\.?\s*of\s*all\s*taxes|ncuel.*ta[ex]s).*"""
     )
 )

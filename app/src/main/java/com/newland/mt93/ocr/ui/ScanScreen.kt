@@ -21,7 +21,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddBox
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FlashlightOn
 import androidx.compose.material.icons.filled.History
@@ -30,11 +32,16 @@ import androidx.compose.material.icons.filled.Scanner
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -50,7 +57,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -62,6 +72,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.newland.mt93.ocr.camera.CameraController
 import com.newland.mt93.ocr.camera.NormalizedCropRect
+import com.newland.mt93.ocr.model.ProcessType
 import com.newland.mt93.ocr.model.ScanStatus
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -70,6 +81,10 @@ import kotlin.math.abs
 @Composable
 fun ScanScreen(
     uiState: ScanUiState,
+    onProcessTypeChange: (ProcessType) -> Unit,
+    onAimerModeChange: (AimerMode) -> Unit,
+    onUpdateLiveAimer: (NormalizedCropRect) -> Unit,
+    onLiveBoxesDetected: (List<NormalizedCropRect>) -> Unit,
     onCapturing: () -> Unit,
     onPhotoCaptured: (Bitmap) -> Unit,
     onCaptureError: (String) -> Unit,
@@ -128,8 +143,51 @@ fun ScanScreen(
                     CameraPreviewBox(
                         cameraController = cameraController,
                         lifecycleOwner = lifecycleOwner,
+                        onLiveBoxesDetected = onLiveBoxesDetected,
                         onError = onCaptureError
                     )
+
+                    LiveLensOverlay(
+                        aimerMode = uiState.aimerMode,
+                        liveAimerRect = uiState.liveAimerRect,
+                        liveDetectedBoxes = uiState.liveDetectedBoxes,
+                        onUpdateLiveAimer = onUpdateLiveAimer
+                    )
+
+                    // Google Lens-style mode toggle pill floating at top of preview
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = uiState.aimerMode == AimerMode.MANUAL_FRAME,
+                            onClick = { onAimerModeChange(AimerMode.MANUAL_FRAME) },
+                            leadingIcon = {
+                                Icon(Icons.Default.CropFree, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text("Aimer Frame") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = Color.Black.copy(alpha = 0.55f),
+                                labelColor = Color.White,
+                                iconColor = Color.White
+                            )
+                        )
+                        FilterChip(
+                            selected = uiState.aimerMode == AimerMode.AUTO_DETECT,
+                            onClick = { onAimerModeChange(AimerMode.AUTO_DETECT) },
+                            leadingIcon = {
+                                Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text("Auto-Detect") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = Color.Black.copy(alpha = 0.55f),
+                                labelColor = Color.White,
+                                iconColor = Color.White
+                            )
+                        )
+                    }
                 } else {
                     CropOverlayPreview(
                         bitmap = captured,
@@ -165,9 +223,11 @@ fun ScanScreen(
 
             BottomScanControls(
                 hasCapturedImage = uiState.capturedBitmap != null,
+                processType = uiState.processType,
                 cropCount = uiState.cropRegions.size,
                 isBusy = uiState.status == ScanStatus.CAPTURING ||
                     uiState.status == ScanStatus.PROCESSING_OCR,
+                onProcessTypeChange = onProcessTypeChange,
                 onCapture = {
                     onCapturing()
                     scope.launch {
@@ -193,15 +253,130 @@ fun ScanScreen(
 }
 
 @Composable
+private fun LiveLensOverlay(
+    aimerMode: AimerMode,
+    liveAimerRect: NormalizedCropRect,
+    liveDetectedBoxes: List<NormalizedCropRect>,
+    onUpdateLiveAimer: (NormalizedCropRect) -> Unit
+) {
+    var boxSize by remember { mutableStateOf(IntSize.Zero) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onSizeChanged { boxSize = it }
+    ) {
+        if (aimerMode == AimerMode.MANUAL_FRAME && boxSize.width > 0 && boxSize.height > 0) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(liveAimerRect, boxSize) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            val nx = change.position.x / boxSize.width
+                            val ny = change.position.y / boxSize.height
+                            val dx = dragAmount.x / boxSize.width
+                            val dy = dragAmount.y / boxSize.height
+
+                            val nearLeft = abs(nx - liveAimerRect.left) < 0.08f
+                            val nearRight = abs(nx - liveAimerRect.right) < 0.08f
+                            val nearTop = abs(ny - liveAimerRect.top) < 0.08f
+                            val nearBottom = abs(ny - liveAimerRect.bottom) < 0.08f
+
+                            val updated = when {
+                                nearLeft || nearRight || nearTop || nearBottom -> liveAimerRect.copy(
+                                    left = if (nearLeft) liveAimerRect.left + dx else liveAimerRect.left,
+                                    right = if (nearRight) liveAimerRect.right + dx else liveAimerRect.right,
+                                    top = if (nearTop) liveAimerRect.top + dy else liveAimerRect.top,
+                                    bottom = if (nearBottom) liveAimerRect.bottom + dy else liveAimerRect.bottom
+                                )
+                                else -> liveAimerRect.copy(
+                                    left = liveAimerRect.left + dx,
+                                    right = liveAimerRect.right + dx,
+                                    top = liveAimerRect.top + dy,
+                                    bottom = liveAimerRect.bottom + dy
+                                )
+                            }
+                            onUpdateLiveAimer(updated)
+                        }
+                    }
+            ) {
+                val leftPx = liveAimerRect.left * size.width
+                val topPx = liveAimerRect.top * size.height
+                val rightPx = liveAimerRect.right * size.width
+                val bottomPx = liveAimerRect.bottom * size.height
+
+                // Dim outside the aimer frame
+                val scrim = Color.Black.copy(alpha = 0.42f)
+                drawRect(scrim, Offset.Zero, Size(size.width, topPx))
+                drawRect(scrim, Offset(0f, bottomPx), Size(size.width, size.height - bottomPx))
+                drawRect(scrim, Offset(0f, topPx), Size(leftPx, bottomPx - topPx))
+                drawRect(scrim, Offset(rightPx, topPx), Size(size.width - rightPx, bottomPx - topPx))
+
+                drawLensCorners(
+                    left = leftPx,
+                    top = topPx,
+                    right = rightPx,
+                    bottom = bottomPx,
+                    color = Color(0xFF00E5FF)
+                )
+            }
+        } else if (aimerMode == AimerMode.AUTO_DETECT) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                liveDetectedBoxes.forEach { box ->
+                    drawLensCorners(
+                        left = box.left * size.width,
+                        top = box.top * size.height,
+                        right = box.right * size.width,
+                        bottom = box.bottom * size.height,
+                        color = Color(0xFF76FF03)
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun DrawScope.drawLensCorners(
+    left: Float,
+    top: Float,
+    right: Float,
+    bottom: Float,
+    color: Color
+) {
+    val cornerLen = minOf(right - left, bottom - top) * 0.18f
+    val stroke = Stroke(width = 7f, cap = StrokeCap.Round)
+    val path = Path().apply {
+        // Top-left
+        moveTo(left, top + cornerLen)
+        lineTo(left, top)
+        lineTo(left + cornerLen, top)
+        // Top-right
+        moveTo(right - cornerLen, top)
+        lineTo(right, top)
+        lineTo(right, top + cornerLen)
+        // Bottom-right
+        moveTo(right, bottom - cornerLen)
+        lineTo(right, bottom)
+        lineTo(right - cornerLen, bottom)
+        // Bottom-left
+        moveTo(left + cornerLen, bottom)
+        lineTo(left, bottom)
+        lineTo(left, bottom - cornerLen)
+    }
+    drawPath(path = path, color = color, style = stroke)
+}
+
+@Composable
 private fun StatusBanner(status: ScanStatus, errorMessage: String?) {
     val (bg, text) = when {
         errorMessage != null -> MaterialTheme.colorScheme.errorContainer to errorMessage
         status == ScanStatus.IDLE -> MaterialTheme.colorScheme.primaryContainer to
-            "Ready — Point rear camera at label(s) and tap Capture"
+            "Align label in frame or switch to Auto-Detect, then tap Capture"
         status == ScanStatus.CAPTURING -> MaterialTheme.colorScheme.secondaryContainer to
             "Capturing high-clarity image..."
         status == ScanStatus.CROPPING -> MaterialTheme.colorScheme.primaryContainer to
-            "Optional: Add crop box(es) for specific labels, or tap Scan Labels"
+            "Adjust crop box(es) if needed, then tap Scan Label(s)"
         status == ScanStatus.PROCESSING_OCR -> MaterialTheme.colorScheme.secondaryContainer to
             "Extracting text with Google ML Kit (offline)..."
         status == ScanStatus.READY_FOR_REVIEW -> MaterialTheme.colorScheme.primaryContainer to
@@ -222,6 +397,7 @@ private fun StatusBanner(status: ScanStatus, errorMessage: String?) {
 private fun CameraPreviewBox(
     cameraController: CameraController,
     lifecycleOwner: androidx.lifecycle.LifecycleOwner,
+    onLiveBoxesDetected: (List<NormalizedCropRect>) -> Unit,
     onError: (String) -> Unit
 ) {
     AndroidView(
@@ -236,9 +412,12 @@ private fun CameraPreviewBox(
                     }
                     true
                 }
-                cameraController.bindToPreview(lifecycleOwner, this) { err ->
-                    onError("Camera init error: ${err.message}")
-                }
+                cameraController.bindToPreview(
+                    lifecycleOwner = lifecycleOwner,
+                    previewView = this,
+                    onLiveBoxesDetected = onLiveBoxesDetected,
+                    onError = { err -> onError("Camera init error: ${err.message}") }
+                )
             }
         }
     )
@@ -325,11 +504,14 @@ private fun CropOverlayPreview(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BottomScanControls(
     hasCapturedImage: Boolean,
+    processType: ProcessType,
     cropCount: Int,
     isBusy: Boolean,
+    onProcessTypeChange: (ProcessType) -> Unit,
     onCapture: () -> Unit,
     onRetake: () -> Unit,
     onAddCrop: () -> Unit,
@@ -338,23 +520,48 @@ private fun BottomScanControls(
 ) {
     Surface(tonalElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
         if (!hasCapturedImage) {
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(16.dp),
-                contentAlignment = Alignment.Center
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Process:",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    SingleChoiceSegmentedButtonRow {
+                        ProcessType.entries.forEachIndexed { index, type ->
+                            SegmentedButton(
+                                selected = processType == type,
+                                onClick = { onProcessTypeChange(type) },
+                                shape = SegmentedButtonDefaults.itemShape(
+                                    index = index,
+                                    count = ProcessType.entries.size
+                                )
+                            ) {
+                                Text(type.label)
+                            }
+                        }
+                    }
+                }
+
                 Button(
                     onClick = onCapture,
                     enabled = !isBusy,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(56.dp)
+                        .height(54.dp)
                 ) {
                     Icon(Icons.Default.CameraAlt, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Capture Label(s)")
+                    Text("Capture (${processType.label})")
                 }
             }
         } else {

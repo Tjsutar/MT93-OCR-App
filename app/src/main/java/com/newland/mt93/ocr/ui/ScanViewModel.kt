@@ -9,6 +9,7 @@ import com.newland.mt93.ocr.data.AppDatabase
 import com.newland.mt93.ocr.data.ScannedRecord
 import com.newland.mt93.ocr.data.ScannedRecordRepository
 import com.newland.mt93.ocr.extraction.LabelFieldExtractor
+import com.newland.mt93.ocr.model.ProcessType
 import com.newland.mt93.ocr.model.ProductLabelData
 import com.newland.mt93.ocr.model.ScanStatus
 import com.newland.mt93.ocr.ocr.MlKitOcrEngine
@@ -21,6 +22,11 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+enum class AimerMode {
+    AUTO_DETECT,
+    MANUAL_FRAME
+}
+
 data class ReviewLabelItem(
     val data: ProductLabelData,
     val previewBitmap: Bitmap? = null
@@ -28,6 +34,10 @@ data class ReviewLabelItem(
 
 data class ScanUiState(
     val status: ScanStatus = ScanStatus.IDLE,
+    val processType: ProcessType = ProcessType.IN,
+    val aimerMode: AimerMode = AimerMode.MANUAL_FRAME,
+    val liveAimerRect: NormalizedCropRect = NormalizedCropRect.DEFAULT_LABEL,
+    val liveDetectedBoxes: List<NormalizedCropRect> = emptyList(),
     val capturedBitmap: Bitmap? = null,
     val cropRegions: List<NormalizedCropRect> = emptyList(),
     val reviewItems: List<ReviewLabelItem> = emptyList(),
@@ -51,6 +61,24 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
     val savedRecords: StateFlow<List<ScannedRecord>> = repository.observeRecords()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    fun setProcessType(type: ProcessType) {
+        _uiState.update { it.copy(processType = type) }
+    }
+
+    fun setAimerMode(mode: AimerMode) {
+        _uiState.update { it.copy(aimerMode = mode) }
+    }
+
+    fun updateLiveAimerRect(rect: NormalizedCropRect) {
+        _uiState.update { it.copy(liveAimerRect = rect.clamped()) }
+    }
+
+    fun onLiveBoxesDetected(boxes: List<NormalizedCropRect>) {
+        if (_uiState.value.status == ScanStatus.IDLE) {
+            _uiState.update { it.copy(liveDetectedBoxes = boxes) }
+        }
+    }
+
     fun setCapturing() {
         _uiState.update { it.copy(status = ScanStatus.CAPTURING, errorMessage = null) }
     }
@@ -60,11 +88,15 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
             if (previous !== bitmap && !previous.isRecycled) previous.recycle()
         }
         recycleReviewPreviews()
+        val initialCrops = when (_uiState.value.aimerMode) {
+            AimerMode.MANUAL_FRAME -> listOf(_uiState.value.liveAimerRect)
+            AimerMode.AUTO_DETECT -> emptyList()
+        }
         _uiState.update {
             it.copy(
                 status = ScanStatus.CROPPING,
                 capturedBitmap = bitmap,
-                cropRegions = emptyList(),
+                cropRegions = initialCrops,
                 reviewItems = emptyList(),
                 activeLabelIndex = 0,
                 errorMessage = null
@@ -109,8 +141,10 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun processCapturedImage(onReadyForReview: () -> Unit) {
-        val bitmap = _uiState.value.capturedBitmap ?: return
-        val manualRegions = _uiState.value.cropRegions
+        val state = _uiState.value
+        val bitmap = state.capturedBitmap ?: return
+        val manualRegions = state.cropRegions
+        val currentProcess = state.processType
 
         _uiState.update { it.copy(status = ScanStatus.PROCESSING_OCR, errorMessage = null) }
 
@@ -119,7 +153,11 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
                 val crops = multiLabelDetector.recognizeLabels(bitmap, manualRegions)
                 val items = crops.mapIndexed { idx, crop ->
                     ReviewLabelItem(
-                        data = fieldExtractor.extract(crop.document, labelIndex = idx),
+                        data = fieldExtractor.extract(
+                            document = crop.document,
+                            labelIndex = idx,
+                            processType = currentProcess
+                        ),
                         previewBitmap = crop.previewBitmap
                     )
                 }
@@ -148,8 +186,13 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
             if (!bmp.isRecycled) bmp.recycle()
         }
         recycleReviewPreviews()
-        _uiState.update {
-            ScanUiState(status = ScanStatus.IDLE)
+        _uiState.update { state ->
+            ScanUiState(
+                status = ScanStatus.IDLE,
+                processType = state.processType,
+                aimerMode = state.aimerMode,
+                liveAimerRect = state.liveAimerRect
+            )
         }
     }
 

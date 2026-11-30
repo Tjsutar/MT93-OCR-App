@@ -2,6 +2,7 @@ package com.newland.mt93.ocr.extraction
 
 import com.newland.mt93.ocr.model.ExtractionConfig
 import com.newland.mt93.ocr.model.OcrDocument
+import com.newland.mt93.ocr.model.ProcessType
 import com.newland.mt93.ocr.model.ProductLabelData
 
 /**
@@ -15,7 +16,11 @@ class LabelFieldExtractor(
     private val config: ExtractionConfig = ExtractionConfig()
 ) {
 
-    fun extract(document: OcrDocument, labelIndex: Int = 0): ProductLabelData {
+    fun extract(
+        document: OcrDocument,
+        labelIndex: Int = 0,
+        processType: ProcessType = ProcessType.IN
+    ): ProductLabelData {
         val lines = document.blocks
             .flatMap { it.lines }
             .map { it.text.trim() }
@@ -35,6 +40,7 @@ class LabelFieldExtractor(
 
         return ProductLabelData(
             labelIndex = labelIndex,
+            processType = processType,
             productCode = productCode,
             quantity = quantity,
             productDescription = description,
@@ -62,7 +68,11 @@ class LabelFieldExtractor(
             val match = config.quantityLabelRegex.find(line)
                 ?: config.quantityStandaloneRegex.find(line)
             if (match != null) {
-                claimed.add(index)
+                // Only claim the line if it doesn't also hold an unclaimed product code (e.g., "1195WG 1 NOS")
+                val remainder = line.replace(match.value, "").trim()
+                if (remainder.isEmpty() || config.productCodeStandaloneRegex.find(remainder) == null) {
+                    claimed.add(index)
+                }
                 return match.groupValues[1].trim().replace(Regex("""\s+"""), " ")
             }
         }
@@ -101,24 +111,40 @@ class LabelFieldExtractor(
     }
 
     private fun extractProductCode(lines: List<String>, claimed: MutableSet<Int>): String {
-        // Pass 1: explicit label prefix (same line or next line)
+        // Pass 1: explicit label prefix (same line or next line, ignoring header words like "QTY.")
         for ((index, line) in lines.withIndex()) {
             val match = config.productCodeLabelRegex.find(line)
             if (match != null) {
+                val candidate = match.groupValues[1].trim()
+                if (!isReservedHeaderToken(candidate)) {
+                    claimed.add(index)
+                    return candidate
+                }
+                // Header line like "P.NO. QTY." -> check next line for actual code
                 claimed.add(index)
-                return match.groupValues[1].trim()
+                if (index + 1 < lines.size) {
+                    val nextLine = lines[index + 1]
+                    val nextToken = config.productCodeStandaloneRegex.find(nextLine)
+                    if (nextToken != null && !isReservedHeaderToken(nextToken.value)) {
+                        if (config.quantityStandaloneRegex.find(nextLine) == null) {
+                            claimed.add(index + 1)
+                        }
+                        return nextToken.value.trim()
+                    }
+                }
+                continue
             }
+
             if (isHeaderOnly(line, listOf("product number", "product no", "product code", "part no", "p.no", "p.no.")) &&
                 index + 1 < lines.size
             ) {
+                claimed.add(index)
                 val nextLine = lines[index + 1]
                 val nextToken = config.productCodeStandaloneRegex.find(nextLine)
-                if (nextToken != null) {
-                    claimed.add(index)
+                if (nextToken != null && !isReservedHeaderToken(nextToken.value)) {
                     claimed.add(index + 1)
                     return nextToken.value.trim()
                 }
-                claimed.add(index)
             }
         }
 
@@ -126,7 +152,10 @@ class LabelFieldExtractor(
         for ((index, line) in lines.withIndex()) {
             if (index in claimed || isNoiseLine(line)) continue
             val candidate = config.productCodeStandaloneRegex.find(line)
-            if (candidate != null && !looksLikeDateOrUnit(candidate.value)) {
+            if (candidate != null &&
+                !isReservedHeaderToken(candidate.value) &&
+                !looksLikeDateOrUnit(candidate.value)
+            ) {
                 claimed.add(index)
                 return candidate.value.trim()
             }
@@ -135,7 +164,7 @@ class LabelFieldExtractor(
     }
 
     private fun extractManufacturer(lines: List<String>, claimed: MutableSet<Int>): String {
-        // Pass 1: explicit manufacturer label
+        // Pass 1: explicit manufacturer label (including "Mkd By :", "Mfd By :", etc.)
         for ((index, line) in lines.withIndex()) {
             val match = config.manufacturerLabelRegex.find(line)
             if (match != null) {
@@ -159,11 +188,14 @@ class LabelFieldExtractor(
             }
         }
 
-        // Pass 3: bottom-most unclaimed multi-word alphabetic line (excluding noise/percentages)
+        // Pass 3: bottom-most unclaimed multi-word alphabetic line (excluding noise/headers)
         for (index in lines.indices.reversed()) {
             if (index in claimed || isNoiseLine(lines[index])) continue
             val line = lines[index]
-            if (line.split(Regex("""\s+""")).size >= 2 && line.count { it.isLetter() } >= 4) {
+            if (line.split(Regex("""\s+""")).size >= 2 &&
+                line.count { it.isLetter() } >= 4 &&
+                !isReservedHeaderToken(line)
+            ) {
                 claimed.add(index)
                 return line.trim()
             }
@@ -188,7 +220,7 @@ class LabelFieldExtractor(
 
         // Pass 2: prefer uppercase descriptive lines (product names on labels are typically uppercase)
         val uppercaseCandidates = lines.indices
-            .filter { it !in claimed && !isNoiseLine(lines[it]) }
+            .filter { it !in claimed && !isNoiseLine(lines[it]) && !isReservedHeaderToken(lines[it]) }
             .filter { idx ->
                 val line = lines[idx]
                 val letters = line.filter { it.isLetter() }
@@ -211,7 +243,7 @@ class LabelFieldExtractor(
 
         // Pass 3: fallback to any unclaimed multi-word descriptive line
         val candidateIndex = lines.indices
-            .filter { it !in claimed && !isNoiseLine(lines[it]) }
+            .filter { it !in claimed && !isNoiseLine(lines[it]) && !isReservedHeaderToken(lines[it]) }
             .firstOrNull { idx ->
                 val line = lines[idx]
                 line.any { it.isLetter() } &&
@@ -224,6 +256,11 @@ class LabelFieldExtractor(
             return lines[candidateIndex].trim()
         }
         return ""
+    }
+
+    private fun isReservedHeaderToken(token: String): Boolean {
+        val cleaned = token.uppercase().trim().trimEnd('.', ':')
+        return cleaned in config.reservedHeaderTokens
     }
 
     private fun isHeaderOnly(line: String, headers: List<String>): Boolean {
