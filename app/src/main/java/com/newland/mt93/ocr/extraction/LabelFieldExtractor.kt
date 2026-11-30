@@ -92,13 +92,22 @@ class LabelFieldExtractor(
     }
 
     private fun extractPackingDate(lines: List<String>, claimed: MutableSet<Int>): String {
+        var found = ""
         for ((index, line) in lines.withIndex()) {
             val labelMatch = config.packingDateLabelRegex.find(line)
             if (labelMatch != null) {
                 claimed.add(index)
-                return labelMatch.groupValues[1].trim()
+                if (found.isEmpty()) found = labelMatch.groupValues[1].trim()
+            } else if (line.trim().uppercase().let {
+                    it.startsWith("PKD") || it.startsWith("PKG") || it.startsWith("PACKING DATE")
+                }
+            ) {
+                // Claim even garbled PKD lines (e.g. "PKD. ON.0CT /6") so Part Name never picks them
+                claimed.add(index)
             }
         }
+        if (found.isNotEmpty()) return found
+
         for ((index, line) in lines.withIndex()) {
             if (index in claimed || isNoiseLine(line)) continue
             val standalone = config.packingDateStandaloneRegex.find(line)
@@ -291,6 +300,13 @@ class LabelFieldExtractor(
         val upper = line.uppercase().trim()
         if (config.brandLogoSkipWords.any { upper == it || upper.contains(it) }) return true
         if (config.manufacturerSuffixKeywords.any { upper.contains(it) }) return true
+        if (upper.startsWith("PKD") || upper.startsWith("PKG") ||
+            upper.startsWith("M.R.P") || upper.startsWith("MRP") ||
+            upper.startsWith("P.NO") || upper.startsWith("QTY") ||
+            upper.contains("RS.")
+        ) {
+            return true
+        }
         return false
     }
 }

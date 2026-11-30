@@ -168,6 +168,30 @@ class LabelFieldExtractorTest {
         assertEquals("NEW KAPOOR AUTO CENTRE (R)", result.manufacturer)
     }
 
+    @Test
+    fun neverPicksGarbledPkdLineAsPartName() {
+        val raw = """
+            P.NO. QTY.
+            1195WG 1 NOS
+            PKD. ON.0CT /6
+            SEAT CLEATCHER
+            WEGO/JUPITER
+            M.R.P. Rs.162.00
+            0CT./26
+            Mkd. By : NEW KAPOOR AUTO CENTRE
+        """.trimIndent()
+
+        val doc = docFromLines(raw.lines())
+        val result = extractor.extract(doc)
+
+        assertEquals("1195WG", result.productCode)
+        assertEquals("1 NOS", result.quantity)
+        assertEquals("SEAT CLEATCHER WEGO/JUPITER", result.productDescription)
+        assertEquals("162.00", result.mrp)
+        assertEquals("0CT./26", result.packingDate)
+        assertEquals("NEW KAPOOR AUTO CENTRE", result.manufacturer)
+    }
+
     private fun docFromLines(lines: List<String>): OcrDocument {
         val ocrLines = lines.map { OcrLine(text = it.trim()) }
         return OcrDocument(
