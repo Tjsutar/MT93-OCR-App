@@ -19,6 +19,8 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.newland.mt93.ocr.model.OcrBlock
 import com.newland.mt93.ocr.model.OcrBoundingBox
+import com.newland.mt93.ocr.model.OcrDocument
+import com.newland.mt93.ocr.model.OcrLine
 import com.newland.mt93.ocr.ocr.MultiLabelDetector
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -29,6 +31,13 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+
+data class LiveAnalysisResult(
+    val detectedBoxes: List<NormalizedCropRect>,
+    val document: OcrDocument,
+    val imageWidth: Int,
+    val imageHeight: Int
+)
 
 /**
  * Manages CameraX lifecycle, rear camera binding, continuous/tap autofocus,
@@ -50,7 +59,7 @@ class CameraController(private val context: Context) {
     fun bindToPreview(
         lifecycleOwner: LifecycleOwner,
         previewView: PreviewView,
-        onLiveBoxesDetected: (List<NormalizedCropRect>) -> Unit,
+        onLiveAnalysis: (LiveAnalysisResult) -> Unit,
         onError: (Throwable) -> Unit
     ) {
         val providerFuture = ProcessCameraProvider.getInstance(context)
@@ -74,7 +83,7 @@ class CameraController(private val context: Context) {
                     .also { imageAnalysis ->
                         imageAnalysis.setAnalyzer(analysisExecutor) { imageProxy ->
                             val now = System.currentTimeMillis()
-                            if (now - lastAnalysisTimeMs < 600L) {
+                            if (now - lastAnalysisTimeMs < 550L) {
                                 imageProxy.close()
                                 return@setAnalyzer
                             }
@@ -91,12 +100,20 @@ class CameraController(private val context: Context) {
                             val inputImage = InputImage.fromMediaImage(mediaImage, rotation)
                             liveRecognizer.process(inputImage)
                                 .addOnSuccessListener { result ->
-                                    val blocks = result.textBlocks.mapNotNull { b ->
-                                        val r = b.boundingBox ?: return@mapNotNull null
+                                    val blocks = result.textBlocks.map { b ->
                                         OcrBlock(
                                             text = b.text,
-                                            lines = emptyList(),
-                                            boundingBox = OcrBoundingBox(r.left, r.top, r.right, r.bottom)
+                                            lines = b.lines.map { l ->
+                                                OcrLine(
+                                                    text = l.text,
+                                                    boundingBox = l.boundingBox?.let {
+                                                        OcrBoundingBox(it.left, it.top, it.right, it.bottom)
+                                                    }
+                                                )
+                                            },
+                                            boundingBox = b.boundingBox?.let {
+                                                OcrBoundingBox(it.left, it.top, it.right, it.bottom)
+                                            }
                                         )
                                     }
                                     val clusters = MultiLabelDetector.clusterLabelRegions(blocks, uprightW, uprightH)
@@ -108,7 +125,14 @@ class CameraController(private val context: Context) {
                                             bottom = (box.bottom.toFloat() / uprightH) + 0.02f
                                         ).clamped()
                                     }
-                                    onLiveBoxesDetected(normalized)
+                                    onLiveAnalysis(
+                                        LiveAnalysisResult(
+                                            detectedBoxes = normalized,
+                                            document = OcrDocument(result.text, blocks),
+                                            imageWidth = uprightW,
+                                            imageHeight = uprightH
+                                        )
+                                    )
                                 }
                                 .addOnCompleteListener {
                                     imageProxy.close()

@@ -232,9 +232,9 @@ fun ReviewScreen(
                 LabeledField(
                     value = current.productDescription,
                     onValueChange = { v -> onUpdateLabel { it.copy(productDescription = v) } },
-                    label = "Product Description",
+                    label = "Part Name / Description",
                     maxLines = 3,
-                    warnIfBlank = false
+                    warnIfBlank = true
                 )
                 LabeledField(
                     value = current.mrp,

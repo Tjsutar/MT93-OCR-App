@@ -361,7 +361,7 @@ private fun RecordDetailSheetContent(
 
         DetailRow("Product Code", record.productCode)
         DetailRow("Quantity", record.quantity)
-        DetailRow("Description", record.productDescription)
+        DetailRow("Part Name", record.productDescription)
         DetailRow("MRP", formatMrp(record.mrp))
         DetailRow("Packing Date", record.packingDate)
         DetailRow("Manufacturer", record.manufacturer)

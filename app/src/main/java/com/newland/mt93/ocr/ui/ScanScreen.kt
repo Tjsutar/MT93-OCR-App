@@ -6,6 +6,7 @@ import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,39 +19,50 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddBox
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FlashlightOn
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Scanner
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,20 +83,33 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.newland.mt93.ocr.camera.CameraController
+import com.newland.mt93.ocr.camera.LiveAnalysisResult
 import com.newland.mt93.ocr.camera.NormalizedCropRect
+import com.newland.mt93.ocr.model.LabelTemplate
 import com.newland.mt93.ocr.model.ProcessType
 import com.newland.mt93.ocr.model.ScanStatus
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+
+private enum class DragHandle {
+    LEFT, RIGHT, TOP, BOTTOM,
+    TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT,
+    MOVE
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ScanScreen(
     uiState: ScanUiState,
+    autoCaptureTrigger: SharedFlow<Unit>,
     onProcessTypeChange: (ProcessType) -> Unit,
     onAimerModeChange: (AimerMode) -> Unit,
+    onAutoCaptureChange: (Boolean) -> Unit,
     onUpdateLiveAimer: (NormalizedCropRect) -> Unit,
-    onLiveBoxesDetected: (List<NormalizedCropRect>) -> Unit,
+    onLiveAnalysis: (LiveAnalysisResult) -> Unit,
+    onSelectTemplate: (LabelTemplate) -> Unit,
+    onSaveCustomTemplate: (LabelTemplate) -> Unit,
     onCapturing: () -> Unit,
     onPhotoCaptured: (Bitmap) -> Unit,
     onCaptureError: (String) -> Unit,
@@ -100,9 +125,26 @@ fun ScanScreen(
     val scope = rememberCoroutineScope()
     val cameraController = remember { CameraController(context) }
     var torchEnabled by remember { mutableStateOf(false) }
+    var showTemplateDialog by remember { mutableStateOf(false) }
+    var showAddTemplateDialog by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onDispose { cameraController.release() }
+    }
+
+    LaunchedEffect(autoCaptureTrigger) {
+        autoCaptureTrigger.collect {
+            if (uiState.status == ScanStatus.IDLE) {
+                onCapturing()
+                try {
+                    val bmp = cameraController.captureBitmap()
+                    onPhotoCaptured(bmp)
+                    onProcessOcr()
+                } catch (t: Throwable) {
+                    onCaptureError(t.message ?: "Auto-capture failed.")
+                }
+            }
+        }
     }
 
     Scaffold(
@@ -110,6 +152,9 @@ fun ScanScreen(
             TopAppBar(
                 title = { Text("MT93 Label Scanner") },
                 actions = {
+                    IconButton(onClick = { showTemplateDialog = true }) {
+                        Icon(Icons.Default.Layers, contentDescription = "Select Template")
+                    }
                     if (uiState.capturedBitmap == null) {
                         IconButton(onClick = {
                             torchEnabled = !torchEnabled
@@ -130,7 +175,13 @@ fun ScanScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            StatusBanner(status = uiState.status, errorMessage = uiState.errorMessage)
+            StatusBanner(
+                status = uiState.status,
+                liveReadQuality = uiState.liveReadQuality,
+                autoCaptureEnabled = uiState.autoCaptureEnabled,
+                selectedTemplateName = uiState.selectedTemplate.name,
+                errorMessage = uiState.errorMessage
+            )
 
             Box(
                 modifier = Modifier
@@ -143,23 +194,24 @@ fun ScanScreen(
                     CameraPreviewBox(
                         cameraController = cameraController,
                         lifecycleOwner = lifecycleOwner,
-                        onLiveBoxesDetected = onLiveBoxesDetected,
+                        onLiveAnalysis = onLiveAnalysis,
                         onError = onCaptureError
                     )
 
                     LiveLensOverlay(
                         aimerMode = uiState.aimerMode,
+                        liveReadQuality = uiState.liveReadQuality,
                         liveAimerRect = uiState.liveAimerRect,
                         liveDetectedBoxes = uiState.liveDetectedBoxes,
                         onUpdateLiveAimer = onUpdateLiveAimer
                     )
 
-                    // Google Lens-style mode toggle pill floating at top of preview
+                    // Floating Google Lens-style controls at top of preview
                     Row(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
-                            .padding(top = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            .padding(top = 8.dp, start = 8.dp, end = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         FilterChip(
                             selected = uiState.aimerMode == AimerMode.MANUAL_FRAME,
@@ -167,7 +219,7 @@ fun ScanScreen(
                             leadingIcon = {
                                 Icon(Icons.Default.CropFree, contentDescription = null, modifier = Modifier.size(16.dp))
                             },
-                            label = { Text("Aimer Frame") },
+                            label = { Text("Aimer") },
                             colors = FilterChipDefaults.filterChipColors(
                                 containerColor = Color.Black.copy(alpha = 0.55f),
                                 labelColor = Color.White,
@@ -180,11 +232,20 @@ fun ScanScreen(
                             leadingIcon = {
                                 Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                             },
-                            label = { Text("Auto-Detect") },
+                            label = { Text("Auto") },
                             colors = FilterChipDefaults.filterChipColors(
                                 containerColor = Color.Black.copy(alpha = 0.55f),
                                 labelColor = Color.White,
                                 iconColor = Color.White
+                            )
+                        )
+                        FilterChip(
+                            selected = uiState.autoCaptureEnabled,
+                            onClick = { onAutoCaptureChange(!uiState.autoCaptureEnabled) },
+                            label = { Text(if (uiState.autoCaptureEnabled) "AutoCap ON" else "Manual") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = Color.Black.copy(alpha = 0.55f),
+                                labelColor = Color.White
                             )
                         )
                     }
@@ -250,16 +311,51 @@ fun ScanScreen(
             )
         }
     }
+
+    if (showTemplateDialog) {
+        TemplateSelectorDialog(
+            templates = uiState.templates,
+            selected = uiState.selectedTemplate,
+            onSelect = {
+                onSelectTemplate(it)
+                showTemplateDialog = false
+            },
+            onAddNew = {
+                showTemplateDialog = false
+                showAddTemplateDialog = true
+            },
+            onDismiss = { showTemplateDialog = false }
+        )
+    }
+
+    if (showAddTemplateDialog) {
+        AddTemplateDialog(
+            onSave = { newTemplate ->
+                onSaveCustomTemplate(newTemplate)
+                showAddTemplateDialog = false
+            },
+            onDismiss = { showAddTemplateDialog = false }
+        )
+    }
 }
 
 @Composable
 private fun LiveLensOverlay(
     aimerMode: AimerMode,
+    liveReadQuality: LiveReadQuality,
     liveAimerRect: NormalizedCropRect,
     liveDetectedBoxes: List<NormalizedCropRect>,
     onUpdateLiveAimer: (NormalizedCropRect) -> Unit
 ) {
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    val latestRect by rememberUpdatedState(liveAimerRect)
+    val latestCallback by rememberUpdatedState(onUpdateLiveAimer)
+
+    val frameColor = if (liveReadQuality == LiveReadQuality.GOOD) {
+        Color(0xFF00E676) // Green = Good / Readable
+    } else {
+        Color(0xFFFF5252) // Red = Bad / Align label
+    }
 
     Box(
         modifier = Modifier
@@ -267,38 +363,29 @@ private fun LiveLensOverlay(
             .onSizeChanged { boxSize = it }
     ) {
         if (aimerMode == AimerMode.MANUAL_FRAME && boxSize.width > 0 && boxSize.height > 0) {
+            var activeHandle by remember { mutableStateOf<DragHandle?>(null) }
+
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(liveAimerRect, boxSize) {
-                        detectDragGestures { change, dragAmount ->
-                            change.consume()
-                            val nx = change.position.x / boxSize.width
-                            val ny = change.position.y / boxSize.height
-                            val dx = dragAmount.x / boxSize.width
-                            val dy = dragAmount.y / boxSize.height
-
-                            val nearLeft = abs(nx - liveAimerRect.left) < 0.08f
-                            val nearRight = abs(nx - liveAimerRect.right) < 0.08f
-                            val nearTop = abs(ny - liveAimerRect.top) < 0.08f
-                            val nearBottom = abs(ny - liveAimerRect.bottom) < 0.08f
-
-                            val updated = when {
-                                nearLeft || nearRight || nearTop || nearBottom -> liveAimerRect.copy(
-                                    left = if (nearLeft) liveAimerRect.left + dx else liveAimerRect.left,
-                                    right = if (nearRight) liveAimerRect.right + dx else liveAimerRect.right,
-                                    top = if (nearTop) liveAimerRect.top + dy else liveAimerRect.top,
-                                    bottom = if (nearBottom) liveAimerRect.bottom + dy else liveAimerRect.bottom
-                                )
-                                else -> liveAimerRect.copy(
-                                    left = liveAimerRect.left + dx,
-                                    right = liveAimerRect.right + dx,
-                                    top = liveAimerRect.top + dy,
-                                    bottom = liveAimerRect.bottom + dy
-                                )
+                    .pointerInput(boxSize) {
+                        detectDragGestures(
+                            onDragStart = { startOffset ->
+                                val nx = startOffset.x / boxSize.width
+                                val ny = startOffset.y / boxSize.height
+                                activeHandle = hitTestHandle(nx, ny, latestRect, threshold = 0.14f)
+                            },
+                            onDragEnd = { activeHandle = null },
+                            onDragCancel = { activeHandle = null },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                val handle = activeHandle ?: return@detectDragGestures
+                                val dx = dragAmount.x / boxSize.width
+                                val dy = dragAmount.y / boxSize.height
+                                val updated = applyHandleDrag(latestRect, handle, dx, dy)
+                                latestCallback(updated)
                             }
-                            onUpdateLiveAimer(updated)
-                        }
+                        )
                     }
             ) {
                 val leftPx = liveAimerRect.left * size.width
@@ -306,7 +393,6 @@ private fun LiveLensOverlay(
                 val rightPx = liveAimerRect.right * size.width
                 val bottomPx = liveAimerRect.bottom * size.height
 
-                // Dim outside the aimer frame
                 val scrim = Color.Black.copy(alpha = 0.42f)
                 drawRect(scrim, Offset.Zero, Size(size.width, topPx))
                 drawRect(scrim, Offset(0f, bottomPx), Size(size.width, size.height - bottomPx))
@@ -318,7 +404,8 @@ private fun LiveLensOverlay(
                     top = topPx,
                     right = rightPx,
                     bottom = bottomPx,
-                    color = Color(0xFF00E5FF)
+                    color = frameColor,
+                    drawHandles = true
                 )
             }
         } else if (aimerMode == AimerMode.AUTO_DETECT) {
@@ -329,7 +416,8 @@ private fun LiveLensOverlay(
                         top = box.top * size.height,
                         right = box.right * size.width,
                         bottom = box.bottom * size.height,
-                        color = Color(0xFF76FF03)
+                        color = frameColor,
+                        drawHandles = false
                     )
                 }
             }
@@ -337,42 +425,114 @@ private fun LiveLensOverlay(
     }
 }
 
+private fun hitTestHandle(
+    nx: Float,
+    ny: Float,
+    r: NormalizedCropRect,
+    threshold: Float
+): DragHandle? {
+    val nearL = abs(nx - r.left) <= threshold
+    val nearR = abs(nx - r.right) <= threshold
+    val nearT = abs(ny - r.top) <= threshold
+    val nearB = abs(ny - r.bottom) <= threshold
+    val insideX = nx in (r.left - threshold)..(r.right + threshold)
+    val insideY = ny in (r.top - threshold)..(r.bottom + threshold)
+
+    return when {
+        nearL && nearT -> DragHandle.TOP_LEFT
+        nearR && nearT -> DragHandle.TOP_RIGHT
+        nearL && nearB -> DragHandle.BOTTOM_LEFT
+        nearR && nearB -> DragHandle.BOTTOM_RIGHT
+        nearL && insideY -> DragHandle.LEFT
+        nearR && insideY -> DragHandle.RIGHT
+        nearT && insideX -> DragHandle.TOP
+        nearB && insideX -> DragHandle.BOTTOM
+        nx in r.left..r.right && ny in r.top..r.bottom -> DragHandle.MOVE
+        else -> null
+    }
+}
+
+private fun applyHandleDrag(
+    r: NormalizedCropRect,
+    handle: DragHandle,
+    dx: Float,
+    dy: Float
+): NormalizedCropRect {
+    return when (handle) {
+        DragHandle.TOP_LEFT -> r.copy(left = r.left + dx, top = r.top + dy)
+        DragHandle.TOP_RIGHT -> r.copy(right = r.right + dx, top = r.top + dy)
+        DragHandle.BOTTOM_LEFT -> r.copy(left = r.left + dx, bottom = r.bottom + dy)
+        DragHandle.BOTTOM_RIGHT -> r.copy(right = r.right + dx, bottom = r.bottom + dy)
+        DragHandle.LEFT -> r.copy(left = r.left + dx)
+        DragHandle.RIGHT -> r.copy(right = r.right + dx)
+        DragHandle.TOP -> r.copy(top = r.top + dy)
+        DragHandle.BOTTOM -> r.copy(bottom = r.bottom + dy)
+        DragHandle.MOVE -> {
+            val w = r.right - r.left
+            val h = r.bottom - r.top
+            val newL = (r.left + dx).coerceIn(0f, 1f - w)
+            val newT = (r.top + dy).coerceIn(0f, 1f - h)
+            NormalizedCropRect(newL, newT, newL + w, newT + h)
+        }
+    }.clamped()
+}
+
 private fun DrawScope.drawLensCorners(
     left: Float,
     top: Float,
     right: Float,
     bottom: Float,
-    color: Color
+    color: Color,
+    drawHandles: Boolean
 ) {
     val cornerLen = minOf(right - left, bottom - top) * 0.18f
     val stroke = Stroke(width = 7f, cap = StrokeCap.Round)
     val path = Path().apply {
-        // Top-left
         moveTo(left, top + cornerLen)
         lineTo(left, top)
         lineTo(left + cornerLen, top)
-        // Top-right
+
         moveTo(right - cornerLen, top)
         lineTo(right, top)
         lineTo(right, top + cornerLen)
-        // Bottom-right
+
         moveTo(right, bottom - cornerLen)
         lineTo(right, bottom)
         lineTo(right - cornerLen, bottom)
-        // Bottom-left
+
         moveTo(left + cornerLen, bottom)
         lineTo(left, bottom)
         lineTo(left, bottom - cornerLen)
     }
     drawPath(path = path, color = color, style = stroke)
+
+    if (drawHandles) {
+        val r = 13f
+        drawCircle(color, radius = r, center = Offset(left, top))
+        drawCircle(color, radius = r, center = Offset(right, top))
+        drawCircle(color, radius = r, center = Offset(left, bottom))
+        drawCircle(color, radius = r, center = Offset(right, bottom))
+    }
 }
 
 @Composable
-private fun StatusBanner(status: ScanStatus, errorMessage: String?) {
+private fun StatusBanner(
+    status: ScanStatus,
+    liveReadQuality: LiveReadQuality,
+    autoCaptureEnabled: Boolean,
+    selectedTemplateName: String,
+    errorMessage: String?
+) {
     val (bg, text) = when {
         errorMessage != null -> MaterialTheme.colorScheme.errorContainer to errorMessage
-        status == ScanStatus.IDLE -> MaterialTheme.colorScheme.primaryContainer to
-            "Align label in frame or switch to Auto-Detect, then tap Capture"
+        status == ScanStatus.IDLE && liveReadQuality == LiveReadQuality.GOOD -> Color(0xFFE8F5E9) to
+            if (autoCaptureEnabled) {
+                "GOOD — Hold steady, auto-capturing... ($selectedTemplateName)"
+            } else {
+                "GOOD — Label readable, tap Capture ($selectedTemplateName)"
+            }
+        status == ScanStatus.IDLE -> Color(0xFFFFEBEE) to
+            "BAD — Align label clearly inside frame ($selectedTemplateName)"
         status == ScanStatus.CAPTURING -> MaterialTheme.colorScheme.secondaryContainer to
             "Capturing high-clarity image..."
         status == ScanStatus.CROPPING -> MaterialTheme.colorScheme.primaryContainer to
@@ -397,7 +557,7 @@ private fun StatusBanner(status: ScanStatus, errorMessage: String?) {
 private fun CameraPreviewBox(
     cameraController: CameraController,
     lifecycleOwner: androidx.lifecycle.LifecycleOwner,
-    onLiveBoxesDetected: (List<NormalizedCropRect>) -> Unit,
+    onLiveAnalysis: (LiveAnalysisResult) -> Unit,
     onError: (String) -> Unit
 ) {
     AndroidView(
@@ -415,7 +575,7 @@ private fun CameraPreviewBox(
                 cameraController.bindToPreview(
                     lifecycleOwner = lifecycleOwner,
                     previewView = this,
-                    onLiveBoxesDetected = onLiveBoxesDetected,
+                    onLiveAnalysis = onLiveAnalysis,
                     onError = { err -> onError("Camera init error: ${err.message}") }
                 )
             }
@@ -430,6 +590,8 @@ private fun CropOverlayPreview(
     onUpdateRegion: (Int, NormalizedCropRect) -> Unit
 ) {
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    val latestRegions by rememberUpdatedState(cropRegions)
+    val latestCallback by rememberUpdatedState(onUpdateRegion)
     val palette = listOf(Color(0xFF00E5FF), Color(0xFFFFD600), Color(0xFF76FF03), Color(0xFFFF6E40))
 
     Box(
@@ -445,59 +607,51 @@ private fun CropOverlayPreview(
         )
 
         if (cropRegions.isNotEmpty() && boxSize.width > 0 && boxSize.height > 0) {
+            var activeTarget by remember { mutableStateOf<Pair<Int, DragHandle>?>(null) }
+
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(cropRegions, boxSize) {
-                        detectDragGestures { change, dragAmount ->
-                            change.consume()
-                            val nx = change.position.x / boxSize.width
-                            val ny = change.position.y / boxSize.height
-                            val dx = dragAmount.x / boxSize.width
-                            val dy = dragAmount.y / boxSize.height
-
-                            val targetIndex = cropRegions.indexOfLast { r ->
-                                nx in (r.left - 0.08f)..(r.right + 0.08f) &&
-                                    ny in (r.top - 0.08f)..(r.bottom + 0.08f)
-                            }
-                            if (targetIndex >= 0) {
-                                val r = cropRegions[targetIndex]
-                                val nearLeft = abs(nx - r.left) < 0.08f
-                                val nearRight = abs(nx - r.right) < 0.08f
-                                val nearTop = abs(ny - r.top) < 0.08f
-                                val nearBottom = abs(ny - r.bottom) < 0.08f
-
-                                val updated = when {
-                                    nearLeft || nearRight || nearTop || nearBottom -> r.copy(
-                                        left = if (nearLeft) r.left + dx else r.left,
-                                        right = if (nearRight) r.right + dx else r.right,
-                                        top = if (nearTop) r.top + dy else r.top,
-                                        bottom = if (nearBottom) r.bottom + dy else r.bottom
-                                    )
-                                    else -> r.copy(
-                                        left = r.left + dx,
-                                        right = r.right + dx,
-                                        top = r.top + dy,
-                                        bottom = r.bottom + dy
-                                    )
+                    .pointerInput(boxSize) {
+                        detectDragGestures(
+                            onDragStart = { start ->
+                                val nx = start.x / boxSize.width
+                                val ny = start.y / boxSize.height
+                                for (idx in latestRegions.indices.reversed()) {
+                                    val handle = hitTestHandle(nx, ny, latestRegions[idx], threshold = 0.14f)
+                                    if (handle != null) {
+                                        activeTarget = idx to handle
+                                        break
+                                    }
                                 }
-                                onUpdateRegion(targetIndex, updated)
+                            },
+                            onDragEnd = { activeTarget = null },
+                            onDragCancel = { activeTarget = null },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                val (idx, handle) = activeTarget ?: return@detectDragGestures
+                                val rect = latestRegions.getOrNull(idx) ?: return@detectDragGestures
+                                val dx = dragAmount.x / boxSize.width
+                                val dy = dragAmount.y / boxSize.height
+                                latestCallback(idx, applyHandleDrag(rect, handle, dx, dy))
                             }
-                        }
+                        )
                     }
             ) {
                 cropRegions.forEachIndexed { idx, rect ->
                     val color = palette[idx % palette.size]
                     val leftPx = rect.left * size.width
                     val topPx = rect.top * size.height
-                    val wPx = (rect.right - rect.left) * size.width
-                    val hPx = (rect.bottom - rect.top) * size.height
+                    val rightPx = rect.right * size.width
+                    val bottomPx = rect.bottom * size.height
                     drawRect(
                         color = color,
                         topLeft = Offset(leftPx, topPx),
-                        size = Size(wPx, hPx),
+                        size = Size(rightPx - leftPx, bottomPx - topPx),
                         style = Stroke(width = 5f)
                     )
+                    drawCircle(color, radius = 12f, center = Offset(leftPx, topPx))
+                    drawCircle(color, radius = 12f, center = Offset(rightPx, bottomPx))
                 }
             }
         }
@@ -619,4 +773,114 @@ private fun BottomScanControls(
             }
         }
     }
+}
+
+@Composable
+private fun TemplateSelectorDialog(
+    templates: List<LabelTemplate>,
+    selected: LabelTemplate,
+    onSelect: (LabelTemplate) -> Unit,
+    onAddNew: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Label Templates") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                templates.forEach { t ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(t) }
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(t.name, style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Mfg: ${t.manufacturerKeywords}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (t.id == selected.id) {
+                            Icon(Icons.Default.Check, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                    HorizontalDivider()
+                }
+                TextButton(onClick = onAddNew) {
+                    Icon(Icons.Default.Add, contentDescription = null)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Add New Template")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
+}
+
+@Composable
+private fun AddTemplateDialog(
+    onSave: (LabelTemplate) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var mfgKeys by remember { mutableStateOf("Mkd. By,Mfd. By,Manufacturer") }
+    var skipWords by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("New Label Template") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Template Name (e.g. Bosch Parts)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = mfgKeys,
+                    onValueChange = { mfgKeys = it },
+                    label = { Text("Manufacturer Keywords (comma-sep)") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = skipWords,
+                    onValueChange = { skipWords = it },
+                    label = { Text("Logo Words to Skip in Part Name") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+        confirmButton = {
+            Button(
+                enabled = name.isNotBlank(),
+                onClick = {
+                    onSave(
+                        LabelTemplate(
+                            id = "custom_${System.currentTimeMillis()}",
+                            name = name.trim(),
+                            manufacturerKeywords = mfgKeys,
+                            brandLogoSkipWords = skipWords,
+                            isCustom = true
+                        )
+                    )
+                }
+            ) {
+                Text("Save Template")
+            }
+        }
+    )
 }

@@ -141,6 +141,33 @@ class LabelFieldExtractorTest {
         assertEquals("NEW KAPOOR AUTasENTRE (", result.manufacturer)
     }
 
+    @Test
+    fun extractsPartNameAndSkipsTopRightBrandLogo() {
+        val raw = """
+            SWATI
+            PRECISION AUTO PARTS
+            P.NO. QTY.
+            1195WG 1 NOS
+            SEAT CLEATCHER
+            WEGO/JUPITER
+            M.R.P. Rs.162.00
+            PKD. ON.OCT./26 (Inclusive of all taxes)
+            Mkd. By : NEW KAPOOR AUTO CENTRE (R)
+            1071-1072/14, Hardhyan Singh Road, New Delhi-110005
+            Customer Care No. 09654326478, E-mail : swati.nkac@gmail.com
+        """.trimIndent()
+
+        val doc = docFromLines(raw.lines())
+        val result = extractor.extract(doc)
+
+        assertEquals("1195WG", result.productCode)
+        assertEquals("1 NOS", result.quantity)
+        assertEquals("SEAT CLEATCHER WEGO/JUPITER", result.productDescription)
+        assertEquals("162.00", result.mrp)
+        assertEquals("OCT./26", result.packingDate)
+        assertEquals("NEW KAPOOR AUTO CENTRE (R)", result.manufacturer)
+    }
+
     private fun docFromLines(lines: List<String>): OcrDocument {
         val ocrLines = lines.map { OcrLine(text = it.trim()) }
         return OcrDocument(

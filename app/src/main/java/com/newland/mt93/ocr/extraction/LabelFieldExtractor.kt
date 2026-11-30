@@ -218,9 +218,14 @@ class LabelFieldExtractor(
             }
         }
 
-        // Pass 2: prefer uppercase descriptive lines (product names on labels are typically uppercase)
+        // Pass 2: prefer uppercase descriptive lines (Part Name on labels is typically uppercase)
         val uppercaseCandidates = lines.indices
-            .filter { it !in claimed && !isNoiseLine(lines[it]) && !isReservedHeaderToken(lines[it]) }
+            .filter {
+                it !in claimed &&
+                    !isNoiseLine(lines[it]) &&
+                    !isReservedHeaderToken(lines[it]) &&
+                    !isBrandLogoOrAddressLine(lines[it])
+            }
             .filter { idx ->
                 val line = lines[idx]
                 val letters = line.filter { it.isLetter() }
@@ -243,7 +248,12 @@ class LabelFieldExtractor(
 
         // Pass 3: fallback to any unclaimed multi-word descriptive line
         val candidateIndex = lines.indices
-            .filter { it !in claimed && !isNoiseLine(lines[it]) && !isReservedHeaderToken(lines[it]) }
+            .filter {
+                it !in claimed &&
+                    !isNoiseLine(lines[it]) &&
+                    !isReservedHeaderToken(lines[it]) &&
+                    !isBrandLogoOrAddressLine(lines[it])
+            }
             .firstOrNull { idx ->
                 val line = lines[idx]
                 line.any { it.isLetter() } &&
@@ -275,5 +285,12 @@ class LabelFieldExtractor(
 
     private fun isNoiseLine(line: String): Boolean {
         return config.ignoreNoiseLineRegex.matches(line)
+    }
+
+    private fun isBrandLogoOrAddressLine(line: String): Boolean {
+        val upper = line.uppercase().trim()
+        if (config.brandLogoSkipWords.any { upper == it || upper.contains(it) }) return true
+        if (config.manufacturerSuffixKeywords.any { upper.contains(it) }) return true
+        return false
     }
 }

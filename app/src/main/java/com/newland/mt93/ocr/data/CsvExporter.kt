@@ -49,7 +49,7 @@ object CsvExporter {
     internal fun buildCsv(records: List<ScannedRecord>): String {
         val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
         val sb = StringBuilder()
-        sb.appendLine("ID,Process,Product Code,Quantity,Product Description,MRP,Packing Date,Manufacturer,Scanned At,Raw OCR Text")
+        sb.appendLine("ID,Process,Product Code,Quantity,Part Name,MRP,Packing Date,Manufacturer,Scanned At,Raw OCR Text")
         records.forEach { r ->
             val row = listOf(
                 r.id.toString(),

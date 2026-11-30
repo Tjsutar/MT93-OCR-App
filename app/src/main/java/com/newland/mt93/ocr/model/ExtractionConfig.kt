@@ -46,9 +46,10 @@ data class ExtractionConfig(
         "AUTOMOBILES", "SPARES", "ENGINEERING", "CO."
     ),
     val descriptionLabelRegex: Regex = Regex(
-        """(?i)(?:product\s*desc(?:ription)?|desc(?:ription)?|item\s*name|particulars)\s*[:\-]?\s*(.+)"""
+        """(?i)(?:product\s*desc(?:ription)?|part\s*name|desc(?:ription)?|item\s*name|particulars)\s*[:\-]?\s*(.+)"""
     ),
+    val brandLogoSkipWords: List<String> = listOf("SWATI", "PRECISION AUTO PARTS"),
     val ignoreNoiseLineRegex: Regex = Regex(
-        """(?i).*(?:\.(?:jpe?g|png|webp|pdf)|whatsapp\s*image|%\s*[A-Z]?$|inclusive\s+of\s+all\s+taxes|incl\.?\s*of\s*all\s*taxes|ncuel.*ta[ex]s).*"""
+        """(?i).*(?:\.(?:jpe?g|png|webp|pdf)|whatsapp\s*image|%\s*[A-Z]?$|inclusive\s+of\s+all\s+taxes|incl\.?\s*of\s*all\s*taxes|ncuel.*ta[ex]s|customer\s*care|e-?mail\s*:|@).*"""
     )
 )

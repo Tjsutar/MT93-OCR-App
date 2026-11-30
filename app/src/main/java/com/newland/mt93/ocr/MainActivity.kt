@@ -91,10 +91,14 @@ private fun Mt93OcrApp(viewModel: ScanViewModel = viewModel()) {
         composable(Routes.SCAN) {
             ScanScreen(
                 uiState = uiState,
+                autoCaptureTrigger = viewModel.autoCaptureTrigger,
                 onProcessTypeChange = viewModel::setProcessType,
                 onAimerModeChange = viewModel::setAimerMode,
+                onAutoCaptureChange = viewModel::setAutoCaptureEnabled,
                 onUpdateLiveAimer = viewModel::updateLiveAimerRect,
-                onLiveBoxesDetected = viewModel::onLiveBoxesDetected,
+                onLiveAnalysis = viewModel::onLiveAnalysis,
+                onSelectTemplate = viewModel::selectTemplate,
+                onSaveCustomTemplate = viewModel::saveCustomTemplate,
                 onCapturing = viewModel::setCapturing,
                 onPhotoCaptured = viewModel::onPhotoCaptured,
                 onCaptureError = viewModel::onCaptureError,
