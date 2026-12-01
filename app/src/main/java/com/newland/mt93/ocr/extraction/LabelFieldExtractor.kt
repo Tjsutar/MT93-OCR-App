@@ -36,7 +36,12 @@ class LabelFieldExtractor(
         val packingDate = extractPackingDate(lines, claimedIndices)
         val productCode = extractProductCode(lines, claimedIndices)
         val manufacturer = extractManufacturer(lines, claimedIndices)
-        val description = extractDescription(lines, claimedIndices)
+        val description = extractDescription(
+            lines = lines,
+            claimed = claimedIndices,
+            extractedCode = productCode,
+            extractedQty = quantity
+        )
 
         return ProductLabelData(
             labelIndex = labelIndex,
@@ -212,7 +217,12 @@ class LabelFieldExtractor(
         return ""
     }
 
-    private fun extractDescription(lines: List<String>, claimed: MutableSet<Int>): String {
+    private fun extractDescription(
+        lines: List<String>,
+        claimed: MutableSet<Int>,
+        extractedCode: String,
+        extractedQty: String
+    ): String {
         // Pass 1: explicit description label
         for ((index, line) in lines.withIndex()) {
             val match = config.descriptionLabelRegex.find(line)
@@ -227,16 +237,23 @@ class LabelFieldExtractor(
             }
         }
 
+        // Clean any shared line that still contains the extracted Product Code or Quantity
+        val cleanedLines = lines.map { line ->
+            stripCodeAndQty(line, extractedCode, extractedQty)
+        }
+
         // Pass 2: prefer uppercase descriptive lines (Part Name on labels is typically uppercase)
-        val uppercaseCandidates = lines.indices
+        val uppercaseCandidates = cleanedLines.indices
             .filter {
+                val cleaned = cleanedLines[it]
                 it !in claimed &&
-                    !isNoiseLine(lines[it]) &&
-                    !isReservedHeaderToken(lines[it]) &&
-                    !isBrandLogoOrAddressLine(lines[it])
+                    cleaned.isNotEmpty() &&
+                    !isNoiseLine(cleaned) &&
+                    !isReservedHeaderToken(cleaned) &&
+                    !isBrandLogoOrAddressLine(cleaned)
             }
             .filter { idx ->
-                val line = lines[idx]
+                val line = cleanedLines[idx]
                 val letters = line.filter { it.isLetter() }
                 letters.length >= 4 &&
                     letters.all { it.isUpperCase() } &&
@@ -249,22 +266,24 @@ class LabelFieldExtractor(
             val nextIdx = firstIdx + 1
             return if (nextIdx in uppercaseCandidates) {
                 claimed.add(nextIdx)
-                "${lines[firstIdx]} ${lines[nextIdx]}".trim()
+                "${cleanedLines[firstIdx]} ${cleanedLines[nextIdx]}".trim()
             } else {
-                lines[firstIdx].trim()
+                cleanedLines[firstIdx].trim()
             }
         }
 
         // Pass 3: fallback to any unclaimed multi-word descriptive line
-        val candidateIndex = lines.indices
+        val candidateIndex = cleanedLines.indices
             .filter {
+                val cleaned = cleanedLines[it]
                 it !in claimed &&
-                    !isNoiseLine(lines[it]) &&
-                    !isReservedHeaderToken(lines[it]) &&
-                    !isBrandLogoOrAddressLine(lines[it])
+                    cleaned.isNotEmpty() &&
+                    !isNoiseLine(cleaned) &&
+                    !isReservedHeaderToken(cleaned) &&
+                    !isBrandLogoOrAddressLine(cleaned)
             }
             .firstOrNull { idx ->
-                val line = lines[idx]
+                val line = cleanedLines[idx]
                 line.any { it.isLetter() } &&
                     (line.contains(" ") || line.contains("/")) &&
                     line.length >= 4
@@ -272,9 +291,20 @@ class LabelFieldExtractor(
 
         if (candidateIndex != null) {
             claimed.add(candidateIndex)
-            return lines[candidateIndex].trim()
+            return cleanedLines[candidateIndex].trim()
         }
         return ""
+    }
+
+    private fun stripCodeAndQty(line: String, code: String, qty: String): String {
+        var result = line
+        if (code.isNotBlank()) {
+            result = result.replace(Regex("""\b${Regex.escape(code)}\b"""), " ")
+        }
+        if (qty.isNotBlank()) {
+            result = result.replace(Regex("""(?i)\b${Regex.escape(qty).replace("\\ ", "\\s+")}\b"""), " ")
+        }
+        return result.replace(Regex("""\s+"""), " ").trim()
     }
 
     private fun isReservedHeaderToken(token: String): Boolean {

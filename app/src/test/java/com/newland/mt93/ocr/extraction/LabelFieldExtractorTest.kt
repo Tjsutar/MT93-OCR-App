@@ -192,6 +192,28 @@ class LabelFieldExtractorTest {
         assertEquals("NEW KAPOOR AUTO CENTRE", result.manufacturer)
     }
 
+    @Test
+    fun stripsCodeAndQtyFromSharedLineAndIgnoresGarbledTaxLine() {
+        val raw = """
+            P.NO. QTY.
+            1195WG 1 NOS SEAT CLEATCHER
+            WEGO/JUPITER
+            M.R.P. Rs.162.00
+            PKD. ON.OCT /26
+            (Inclusive of all ta:es
+        """.trimIndent()
+
+        val doc = docFromLines(raw.lines())
+        val result = extractor.extract(doc)
+
+        assertEquals("1195WG", result.productCode)
+        assertEquals("1 NOS", result.quantity)
+        assertEquals("SEAT CLEATCHER WEGO/JUPITER", result.productDescription)
+        assertEquals("162.00", result.mrp)
+        assertEquals("OCT /26", result.packingDate)
+        assertEquals("", result.manufacturer)
+    }
+
     private fun docFromLines(lines: List<String>): OcrDocument {
         val ocrLines = lines.map { OcrLine(text = it.trim()) }
         return OcrDocument(

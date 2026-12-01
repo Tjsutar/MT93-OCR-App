@@ -50,6 +50,6 @@ data class ExtractionConfig(
     ),
     val brandLogoSkipWords: List<String> = listOf("SWATI", "PRECISION AUTO PARTS"),
     val ignoreNoiseLineRegex: Regex = Regex(
-        """(?i).*(?:\.(?:jpe?g|png|webp|pdf)|whatsapp\s*image|%\s*[A-Z]?$|inclusive\s+of\s+all\s+taxes|incl\.?\s*of\s*all\s*taxes|ncuel.*ta[ex]s|customer\s*care|e-?mail\s*:|@).*"""
+        """(?i).*(?:\.(?:jpe?g|png|webp|pdf)|whatsapp\s*image|%\s*[A-Z]?$|inclusive\s+of\s+all|incl\.?\s*of\s*all|of\s+all\s+ta.?es|ncuel.*ta.?[ex]?s|customer\s*care|e-?mail\s*:|@).*"""
     )
 )
